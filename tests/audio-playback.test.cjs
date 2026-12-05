@@ -772,11 +772,11 @@ test('prepared blob and direct signed URLs bypass /stream-vault/stream on track 
   assert.equal(pBlob.audio.src, 'blob:local-b');
   pBlob.manager.pause();
 
-  const pDirect = player(null, id => id === 'ytm:b' ? 'https://resolver.cloudiolabs.my.id/stream?id=b&sig=abc' : null);
+  const pDirect = player(null, id => id === 'ytm:b' ? 'https://resolver.test/stream?id=b&sig=abc' : null);
   pDirect.manager.setQueue([track('a'), track('b')]);
   pDirect.audio.emit('playing');
   pDirect.audio.emit('ended');
-  assert.equal(pDirect.audio.src, 'https://resolver.cloudiolabs.my.id/stream?id=b&sig=abc');
+  assert.equal(pDirect.audio.src, 'https://resolver.test/stream?id=b&sig=abc');
   pDirect.manager.pause();
 });
 
@@ -845,4 +845,43 @@ test('iOS pause with audio.ended true advances immediately without double-advanc
   for (const fn of p.audio.handlers.ended || []) fn();
   assert.equal(p.state.currentTrack.id, 'ytm:b');
   p.manager.pause();
+});
+
+test('reloading page hydrates persisted track/queue so pressing play or next works immediately', () => {
+  const p = player();
+  // Simulate persisted Zustand store after page reload (AudioManager has no currentTrack or src yet)
+  Object.assign(p.state, {
+    currentTrack: track('a'),
+    queue: [track('a'), track('b')],
+    currentIndex: 0,
+    currentTime: 42,
+    duration: 180,
+    volume: 0.7,
+    isMuted: false,
+    shuffle: false,
+    repeatMode: 'off',
+    autoplay: true,
+  });
+
+  // 1. Pressing resume/play after reload loads audio src and preserves saved seek position
+  p.manager.resume();
+  assert.equal(p.audio.src, '/stream-vault/stream?id=a');
+  assert.equal(p.manager.pendingSeekTime, 42);
+  assert.equal(p.state.status, 'LOADING');
+  assert.ok(p.audio.promises.length > 0);
+  p.audio.emit('loadedmetadata');
+  assert.equal(p.audio.currentTime, 42);
+  p.manager.pause();
+
+  // 2. Pressing next right after reload (without pressing play first) advances persisted queue
+  const pNext = player();
+  Object.assign(pNext.state, {
+    currentTrack: track('a'),
+    queue: [track('a'), track('b')],
+    currentIndex: 0,
+  });
+  pNext.manager.next();
+  assert.equal(pNext.state.currentTrack.id, 'ytm:b');
+  assert.equal(pNext.audio.src, '/stream-vault/stream?id=b');
+  pNext.manager.pause();
 });

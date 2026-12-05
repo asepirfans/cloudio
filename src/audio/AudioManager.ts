@@ -338,6 +338,9 @@ export class AudioManager {
     });
 
     this.audio.addEventListener("canplay", () => {
+      if (this.pendingSeekTime !== null && Math.abs(this.audio.currentTime - this.pendingSeekTime) > 1.5) {
+        try { this.audio.currentTime = this.pendingSeekTime; } catch {}
+      }
       if (this.shouldBePlaying && this.audio.paused) this.requestPlay();
     });
 
@@ -480,11 +483,22 @@ export class AudioManager {
       this.loadAndPlayCurrentTrack();
       return;
     }
+    if (!this.currentTrack) {
+      this.restoreResumeState();
+    }
     if (!this.currentTrack) return;
     this.shouldBePlaying = true;
     this.recoveryAttempts = 0;
-    if (this.audio.error) {
-      this.loadAndPlayCurrentTrack(true);
+    const currentSrc = this.audio?.src || "";
+    const hasAudioSrc = Boolean(
+      currentSrc &&
+      (typeof window === "undefined" || currentSrc !== window.location?.href) &&
+      !currentSrc.startsWith("data:audio")
+    );
+    if (!hasAudioSrc || this.audio.error) {
+      const storeTime = Number(this.storeSync?.getState?.()?.currentTime) || 0;
+      const resumeSeek = this.pendingSeekTime ?? (storeTime > 1 ? storeTime : null);
+      this.loadAndPlayCurrentTrack(Boolean(this.audio.error), resumeSeek);
       return;
     }
     this.requestPlay();
@@ -516,7 +530,15 @@ export class AudioManager {
       const targetTime = Math.max(0, this.resolvedDuration ? Math.min(time, this.resolvedDuration) : time);
       this.clearEndTimer();
       this.trace("control.seek", { targetTime });
-      if (fastSeek && "fastSeek" in this.audio && typeof (this.audio as any).fastSeek === "function") {
+      const currentSrc = this.audio?.src || "";
+      const hasAudioSrc = Boolean(
+        currentSrc &&
+        (typeof window === "undefined" || currentSrc !== window.location?.href) &&
+        !currentSrc.startsWith("data:audio")
+      );
+      if (!hasAudioSrc) {
+        this.pendingSeekTime = targetTime;
+      } else if (fastSeek && "fastSeek" in this.audio && typeof (this.audio as any).fastSeek === "function") {
         (this.audio as any).fastSeek(targetTime);
       } else {
         this.audio.currentTime = targetTime;
@@ -535,12 +557,18 @@ export class AudioManager {
 
   public next() {
     this.trace("control.next");
+    if (!this.currentTrack) {
+      this.restoreResumeState();
+    }
     this.consecutiveFailures = 0;
     this.playNext(true);
   }
 
   public previous() {
     this.trace("control.previous");
+    if (!this.currentTrack) {
+      this.restoreResumeState();
+    }
     this.cancelPendingRecommendations();
     this.consecutiveFailures = 0;
     this.playPrevious();
@@ -623,7 +651,7 @@ export class AudioManager {
   /**
    * Loads the current track stream and initiates playback.
    */
-  private loadAndPlayCurrentTrack(forceRefresh = false) {
+  private loadAndPlayCurrentTrack(forceRefresh = false, initialSeekTime: number | null = null) {
     if (!this.currentTrack) return;
 
     this.audio.loop = false;
@@ -639,7 +667,10 @@ export class AudioManager {
     this.lastProgressTime = 0;
     this.clearRecoveryTimer();
     this.recoveryAttempts = 0;
-    this.pendingSeekTime = null;
+    this.pendingSeekTime =
+      initialSeekTime !== null && Number.isFinite(initialSeekTime) && initialSeekTime > 0
+        ? initialSeekTime
+        : null;
     this.lastSyncedSecond = -1;
     this.shouldBePlaying = true;
     this.hasTriggeredNextBlob = false;
@@ -648,7 +679,7 @@ export class AudioManager {
     updateMediaMetadata(track);
     setMediaSessionPlaybackState(this.shouldBePlaying ? "playing" : "paused");
     if (track.duration && track.duration > 0) {
-      setMediaSessionPosition(0, track.duration, this.shouldBePlaying ? 1 : 0);
+      setMediaSessionPosition(this.pendingSeekTime ?? 0, track.duration, this.shouldBePlaying ? 1 : 0);
     }
 
     this.syncStore({
@@ -656,7 +687,7 @@ export class AudioManager {
       currentIndex: this.queue.getCurrentIndex(),
       queue: this.queue.getRawQueue(),
       duration: track.duration || 0,
-      currentTime: 0,
+      currentTime: this.pendingSeekTime ?? 0,
       status: "LOADING",
       isBuffering: true,
       isPlaying: false,
@@ -1202,10 +1233,43 @@ export class AudioManager {
     if (typeof window === "undefined") return;
 
     try {
+      // Hydrate active track, queue, and settings from persisted store after page reload
+      const storeState = this.storeSync?.getState?.();
+      if (!this.currentTrack && storeState?.currentTrack) {
+        const persistedTrack: Track = storeState.currentTrack;
+        const persistedQueue: Track[] =
+          Array.isArray(storeState.queue) && storeState.queue.length > 0
+            ? storeState.queue
+            : [persistedTrack];
+        let startIndex =
+          typeof storeState.currentIndex === "number" &&
+          storeState.currentIndex >= 0 &&
+          storeState.currentIndex < persistedQueue.length
+            ? storeState.currentIndex
+            : persistedQueue.findIndex((t) => t.id === persistedTrack.id);
+        if (startIndex < 0 || persistedQueue[startIndex]?.id !== persistedTrack.id) {
+          const foundIdx = persistedQueue.findIndex((t) => t.id === persistedTrack.id);
+          startIndex = foundIdx !== -1 ? foundIdx : 0;
+        }
+
+        this.queue.setQueue(persistedQueue, startIndex);
+        if (typeof storeState.shuffle === "boolean") this.queue.setShuffle(storeState.shuffle);
+        if (storeState.repeatMode) this.queue.setRepeatMode(storeState.repeatMode);
+        if (typeof storeState.autoplay === "boolean") this.queue.setAutoplay(storeState.autoplay);
+        if (typeof storeState.volume === "number" && Number.isFinite(storeState.volume)) {
+          this.audio.volume = Math.max(0, Math.min(1, storeState.volume));
+        }
+        if (typeof storeState.isMuted === "boolean") {
+          this.audio.muted = storeState.isMuted;
+        }
+        this.currentTrack = this.queue.getCurrentTrack() || persistedTrack;
+      }
+
       const raw = localStorage.getItem(RESUME_STORAGE_KEY);
       if (!raw) return;
       const saved = JSON.parse(raw);
       if (!saved || !saved.trackId) return;
+      if (this.currentTrack && saved.trackId !== this.currentTrack.id) return;
 
       const resumeTime = Number(saved.currentTime) || 0;
       const resumeDur = Number(saved.duration) || 0;
