@@ -392,16 +392,23 @@ test('shuffle preserves the current track while changing preparation order', () 
   assert.equal(queue.getCurrentTrack().id, 'ytm:b');
 });
 
-function warmer(fetch) {
-  return load('src/audio/preload.ts', { './logger': logger, './vault': load('src/audio/vault.ts'), '@/services/offline-storage': offline }, { fetch });
+function warmer(fetch, extraGlobals = {}) {
+  return load('src/audio/preload.ts', { './logger': logger, './vault': load('src/audio/vault.ts'), '@/services/offline-storage': offline }, { fetch, ...extraGlobals });
 }
-const resolved = () => Response.json({ status: 'warmed', url: 'https://resolver.test/stream' });
-const preparedAudio = (headers = {}) => new Response('prefix-bytes', {
-  status: 206,
-  headers: { 'Content-Type': 'audio/mp4', 'Content-Range': 'bytes 0-65535/1000000', ...headers },
-});
+const resolved = (extra = {}) => Response.json({ status: 'warmed', url: 'https://resolver.test/stream', ...extra });
+const preparedAudio = (body = 'complete-audio-bytes', headers = {}) => {
+  const bytes = Buffer.from(body);
+  return new Response(bytes, {
+    status: 206,
+    headers: {
+      'Content-Type': 'audio/mp4',
+      'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}`,
+      ...headers,
+    },
+  });
+};
 
-test('prewarm resolves and retains one complete local audio URL', async () => {
+test('prewarm resolves and retains one complete local blob audio URL directly from resolver', async () => {
   const calls = [];
   const preload = warmer(async (url, options) => {
     calls.push({ url, options });
@@ -415,18 +422,25 @@ test('prewarm resolves and retains one complete local audio URL', async () => {
   assert.equal(calls.length, 2);
   assert.equal(calls[0].url, '/api/resolve/ytm%3Ab');
   assert.equal(calls[1].url, 'https://resolver.test/stream');
-  assert.equal(calls[1].options.headers.Range, 'bytes=0-65535');
-  assert.equal(preload.getPreparedTrackUrl('ytm:b'), 'https://resolver.test/stream');
+  assert.equal(calls[1].options.headers.Range, 'bytes=0-1048575');
+  assert.ok(preload.getPreparedTrackUrl('ytm:b').startsWith('blob:'));
+  assert.equal(preload.hasPreparedBlob('ytm:b'), true);
 });
 
-test('dropping a prepared track revokes its local URL', async () => {
+test('dropping a prepared track revokes its local blob URL', async () => {
+  const revoked = [];
+  const FakeURL = {
+    createObjectURL: () => 'blob:mock-track-b',
+    revokeObjectURL: url => revoked.push(url),
+  };
   let count = 0;
-  const preload = warmer(async (url, options) => ++count === 1 ? resolved() : preparedAudio());
+  const preload = warmer(async () => ++count === 1 ? resolved() : preparedAudio(), { URL: FakeURL });
   preload.retainPreparedTracks(['ytm:b']);
   assert.equal(await preload.prewarmNextTrack(track('b')), true);
-  assert.equal(preload.getPreparedTrackUrl('ytm:b'), 'https://resolver.test/stream');
+  assert.equal(preload.getPreparedTrackUrl('ytm:b'), 'blob:mock-track-b');
   preload.retainPreparedTracks(['ytm:c']);
   assert.equal(preload.getPreparedTrackUrl('ytm:b'), null);
+  assert.deepEqual(revoked, ['blob:mock-track-b']);
 });
 
 test('prewarm rejects errors and truncated downloads, with failure cooldown', async () => {
@@ -521,26 +535,78 @@ test('foreground while resolver is still loading does not spend a retry or repla
   p.manager.pause();
 });
 
-test('prefix probe cancels stream body after verifying headers', async () => {
+test('multi-chunk Range preload assembles complete local Blob without touching Vercel proxy', async () => {
+  const part1 = Buffer.alloc(1024 * 1024, 0x61); // 1MB 'a'
+  const part2 = Buffer.alloc(512, 0x62); // 512B 'b'
+  const total = part1.length + part2.length;
+  const ranges = [];
+  const urls = [];
+  let createdBlob = null;
+  const FakeURL = {
+    createObjectURL: blob => { createdBlob = blob; return 'blob:chunked-b'; },
+    revokeObjectURL() {},
+  };
+  const preload = warmer(async (url, options) => {
+    urls.push(url);
+    if (urls.length === 1) return resolved();
+    ranges.push(options.headers.Range);
+    if (options.headers.Range === 'bytes=0-1048575') {
+      return new Response(part1, {
+        status: 206,
+        headers: { 'content-type': 'audio/mp4', 'content-range': `bytes 0-${part1.length - 1}/${total}` },
+      });
+    }
+    return new Response(part2, {
+      status: 206,
+      headers: { 'content-type': 'audio/mp4', 'content-range': `bytes ${part1.length}-${total - 1}/${total}` },
+    });
+  }, { URL: FakeURL });
+  preload.retainPreparedTracks(['ytm:b']);
+  assert.equal(await preload.prewarmNextTrack(track('b')), true);
+  assert.deepEqual(ranges, ['bytes=0-1048575', `bytes=${part1.length}-${total - 1}`]);
+  assert.ok(urls.slice(1).every(u => u === 'https://resolver.test/stream'));
+  assert.equal(preload.getPreparedTrackUrl('ytm:b'), 'blob:chunked-b');
+  assert.equal(createdBlob.size, total);
+});
+
+test('oversized track (> 25MB) cancels stream cleanly, skips Blob, and keeps direct signed URL', async () => {
   let cancelled = false;
-  let count = 0;
-  const preload = warmer(async () => ++count === 1 ? resolved() : new Response(new ReadableStream({ cancel() { cancelled = true; } }), {
-    status: 206, headers: { 'content-type': 'audio/mp4', 'content-range': 'bytes 0-65535/10000000' },
-  }));
+  let calls = 0;
+  const preload = warmer(async () => {
+    calls++;
+    if (calls === 1) return resolved();
+    return new Response(new ReadableStream({ cancel() { cancelled = true; } }), {
+      status: 206,
+      headers: { 'content-type': 'audio/mp4', 'content-range': 'bytes 0-1048575/30000000' },
+    });
+  });
   preload.retainPreparedTracks(['ytm:b']);
   assert.equal(await preload.prewarmNextTrack(track('b')), true);
   assert.equal(cancelled, true);
+  assert.equal(preload.hasPreparedBlob('ytm:b'), false);
+  assert.equal(preload.getPreparedTrackUrl('ytm:b'), 'https://resolver.test/stream');
+  // Subsequent call does not re-probe the oversized track
+  assert.equal(await preload.prewarmNextTrack(track('b')), true);
+  assert.equal(calls, 2);
 });
 
-test('retainPreparedTracks evicts expired signed URLs', async () => {
+test('retainPreparedTracks evicts expired signed URLs while preserving completed local Blobs', async () => {
+  const preloadMeta = warmer(async () =>
+    Response.json({ status: 'warmed', url: 'https://resolver.test/stream', expiresAt: Math.floor(Date.now() / 1000) - 10 })
+  );
+  preloadMeta.retainPreparedTracks(['ytm:b']);
+  assert.equal(await preloadMeta.prewarmTrackMetadata(track('b')), true);
+  assert.equal(preloadMeta.getPreparedTrackUrl('ytm:b'), null);
+
   let count = 0;
-  const preload = warmer(async () => ++count === 1
+  const preloadBlob = warmer(async () => ++count === 1
     ? Response.json({ status: 'warmed', url: 'https://resolver.test/stream', expiresAt: Math.floor(Date.now() / 1000) - 10 })
     : preparedAudio()
   );
-  preload.retainPreparedTracks(['ytm:b']);
-  assert.equal(await preload.prewarmNextTrack(track('b')), true);
-  assert.equal(preload.getPreparedTrackUrl('ytm:b'), null);
+  preloadBlob.retainPreparedTracks(['ytm:b']);
+  assert.equal(await preloadBlob.prewarmNextTrack(track('b')), true);
+  // Local Blob does not expire when signed URL expires
+  assert.ok(preloadBlob.getPreparedTrackUrl('ytm:b').startsWith('blob:'));
 });
 
 test('reported iPhone case: verified 202s song at 236s advances without ended', () => {
@@ -638,18 +704,145 @@ test('late duration response for previous track cannot set current track boundar
   assert.equal(p.manager.resolvedDuration, null);
   p.manager.pause();
 });
-test('lock-screen next at end of queue keeps session alive with silence and advances when recommendations resolve', async () => {
+test('lock-screen next at end of queue keeps session alive with valid 1s silence WAV and advances when recommendations resolve', async () => {
   const p = player();
   p.manager.setQueue([track('a')]);
   p.manager.setAutoplay(true);
   p.audio.emit('playing');
   p.manager.next();
-  assert.ok(p.audio.src.startsWith('data:audio'));
+  assert.ok(p.audio.src.startsWith('data:audio/wav;base64,'));
+  const wav = Buffer.from(p.audio.src.slice('data:audio/wav;base64,'.length), 'base64');
+  assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+  assert.equal(wav.toString('ascii', 36, 40), 'data');
+  assert.equal(wav.readUInt32LE(40), 8000); // 1 full second at 8kHz mono 8-bit PCM
   assert.equal(p.state.status, 'LOADING');
   const request = p.request();
   assert.ok(request);
   request.resolve({ ok: true, json: async () => ({ tracks: [track('b')] }) });
   await flush();
+  assert.equal(p.state.currentTrack.id, 'ytm:b');
+  p.manager.pause();
+});
+
+test('HTTPS uses HTMLAudioElement while insecure HTTP LAN uses HTMLVideoElement', () => {
+  for (const [protocol, expectedTag] of [['https:', 'audio'], ['http:', 'video']]) {
+    const created = [];
+    const doc = {
+      visibilityState: 'visible',
+      body: { contains: () => true, appendChild() {} },
+      addEventListener() {},
+      createElement(tag) {
+        created.push(tag);
+        return {
+          style: {},
+          setAttribute() {},
+          addEventListener() {},
+          play: () => Promise.resolve(),
+          pause() {},
+        };
+      },
+    };
+    const win = { addEventListener() {}, location: { href: `${protocol}//example.test/`, protocol } };
+    load('src/audio/AudioManager.ts', {
+      './queue': load('src/audio/queue.ts'),
+      './preload': {
+        prewarmNextTrack: async () => true,
+        prewarmTrackMetadata: async () => true,
+        retainPreparedTracks() {},
+        getResolvedDuration: () => null,
+        getPreparedTrackUrl: () => null,
+        rememberResolvedDuration() {},
+      },
+      './mediaSession': { setupMediaSession() {}, updateMediaMetadata() {}, setMediaSessionPlaybackState() {}, setMediaSessionPosition() {} },
+      './logger': logger,
+      '@/services/offline-storage': offline,
+    }, {
+      window: win, document: doc, navigator: {}, Audio: class {}, localStorage: { removeItem() {}, setItem() {} },
+    });
+    assert.deepEqual(created, [expectedTag]);
+  }
+});
+
+test('prepared blob and direct signed URLs bypass /stream-vault/stream on track transition', () => {
+  const pBlob = player(null, id => id === 'ytm:b' ? 'blob:local-b' : null);
+  pBlob.manager.setQueue([track('a'), track('b')]);
+  pBlob.audio.emit('playing');
+  pBlob.audio.emit('ended');
+  assert.equal(pBlob.audio.src, 'blob:local-b');
+  pBlob.manager.pause();
+
+  const pDirect = player(null, id => id === 'ytm:b' ? 'https://resolver.cloudiolabs.my.id/stream?id=b&sig=abc' : null);
+  pDirect.manager.setQueue([track('a'), track('b')]);
+  pDirect.audio.emit('playing');
+  pDirect.audio.emit('ended');
+  assert.equal(pDirect.audio.src, 'https://resolver.cloudiolabs.my.id/stream?id=b&sig=abc');
+  pDirect.manager.pause();
+});
+
+test('foreground defers Blob preload until 15s elapsed or screen locks (visibilitychange hidden)', () => {
+  const listeners = {};
+  const warmed = [];
+  const metadataWarmed = [];
+  class FakeAudio {
+    constructor() { this.handlers = {}; this.style = {}; this.paused = true; this.currentTime = 0; this.readyState = 0; this.playbackRate = 1; }
+    set src(v) { this._src = v; this.currentTime = 0; this.readyState = 0; this.paused = true; this.error = null; this.ended = false; }
+    get src() { return this._src; }
+    setAttribute() {}
+    addEventListener(name, fn) { (this.handlers[name] ||= []).push(fn); }
+    emit(name) { if (name === 'playing') { this.paused = false; this.readyState = 3; } for (const fn of this.handlers[name] || []) fn(); }
+    play() { return Promise.resolve(); }
+    pause() { this.paused = true; }
+  }
+  const doc = {
+    visibilityState: 'visible',
+    body: { contains: () => true },
+    addEventListener(name, fn) { (listeners[name] ||= []).push(fn); },
+  };
+  const win = { addEventListener() {}, location: { href: 'https://example.test/', protocol: 'https:' } };
+  const manager = load('src/audio/AudioManager.ts', {
+    './queue': load('src/audio/queue.ts'),
+    './preload': {
+      prewarmNextTrack: async t => { warmed.push(t.id); return true; },
+      prewarmTrackMetadata: async t => { metadataWarmed.push(t.id); return true; },
+      retainPreparedTracks() {},
+      getResolvedDuration: () => 180,
+      getPreparedTrackUrl: () => null,
+      rememberResolvedDuration() {},
+    },
+    './mediaSession': { setupMediaSession() {}, updateMediaMetadata() {}, setMediaSessionPlaybackState() {}, setMediaSessionPosition() {} },
+    './logger': logger,
+    '@/services/offline-storage': offline,
+  }, {
+    window: win, document: doc, navigator: {}, Audio: FakeAudio, localStorage: { removeItem() {}, setItem() {} },
+    setTimeout: () => 1, clearTimeout() {}, fetch: () => new Promise(() => {}),
+  }).audioManager;
+  manager.setAutoplay(false);
+  manager.setQueue([track('a'), track('b'), track('c')]);
+  const audio = win.__cloudbeats_audio__;
+  audio.emit('playing');
+  // At 0s in foreground: only metadata resolves, 0 Blob audio downloaded yet
+  assert.deepEqual(warmed, []);
+  assert.ok(metadataWarmed.includes('ytm:b'));
+  assert.ok(metadataWarmed.includes('ytm:c'));
+
+  // Locking the screen immediately triggers Blob preload for next track
+  doc.visibilityState = 'hidden';
+  for (const fn of listeners.visibilitychange || []) fn();
+  assert.deepEqual(warmed, ['ytm:b']);
+  manager.pause();
+});
+
+test('iOS pause with audio.ended true advances immediately without double-advancing on ended', () => {
+  const p = player();
+  p.manager.setQueue([track('a'), track('b'), track('c')]);
+  p.audio.emit('playing');
+  p.audio.ended = true;
+  p.audio.paused = true;
+  p.audio.emit('pause');
+  assert.equal(p.state.currentTrack.id, 'ytm:b');
+  // Subsequent queued ended event from A must not skip B
+  for (const fn of p.audio.handlers.ended || []) fn();
   assert.equal(p.state.currentTrack.id, 'ytm:b');
   p.manager.pause();
 });

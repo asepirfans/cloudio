@@ -9,7 +9,6 @@ import {
 } from "./mediaSession";
 import { audioLogger } from "./logger";
 import { getSyncOfflineTrackUrl } from "@/services/offline-storage";
-import { maskStreamUrl } from "./vault";
 
 // Python allows 35s to open a stream. Give it time to return before retrying.
 const STREAM_WAIT_MS = 40000;
@@ -18,7 +17,54 @@ const REMOTE_PROGRESS_WAIT_MS = 5000;
 const REMOTE_NAVIGATION_COOLDOWN_MS = 450;
 const MAX_FAILED_TRACKS = 3;
 const RESUME_STORAGE_KEY = "cloudbeats_playback_resume";
-const SILENT_AUDIO = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+const BLOB_PRELOAD_ELAPSED_SEC = 15;
+const BLOB_PRELOAD_REMAINING_SEC = 60;
+
+const BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function encodeBase64(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const triplet = (b0 << 16) | (b1 << 8) | b2;
+    out += BASE64_CHARS[(triplet >> 18) & 63];
+    out += BASE64_CHARS[(triplet >> 12) & 63];
+    out += i + 1 < bytes.length ? BASE64_CHARS[(triplet >> 6) & 63] : "=";
+    out += i + 2 < bytes.length ? BASE64_CHARS[triplet & 63] : "=";
+  }
+  return out;
+}
+
+// Generate a genuine 1-second silent 8kHz 8-bit mono PCM WAV so iOS AVFoundation
+// actually maintains an active audio session while looping during autoplay replenish.
+function createSilentWavDataUrl(durationSec = 1): string {
+  const sampleRate = 8000;
+  const numSamples = Math.max(1, Math.round(sampleRate * durationSec));
+  const buf = new Uint8Array(44 + numSamples);
+  const view = new DataView(buf.buffer);
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) buf[offset + i] = text.charCodeAt(i);
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + numSamples, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate, true); // Byte rate (sampleRate * 1 * 1)
+  view.setUint16(32, 1, true); // Block align
+  view.setUint16(34, 8, true); // 8 bits per sample
+  writeAscii(36, "data");
+  view.setUint32(40, numSamples, true);
+  buf.fill(0x80, 44); // Unsigned 8-bit PCM midpoint = silence
+  return `data:audio/wav;base64,${encodeBase64(buf)}`;
+}
+
+const SILENT_AUDIO = createSilentWavDataUrl(1);
 declare global {
   interface Window {
     __cloudbeats_audio__?: HTMLAudioElement;
@@ -67,7 +113,7 @@ export class AudioManager {
   private lastResumeSaveTime: number = 0;
   private lastSyncedSecond: number = -1;
   private lastRemoteNavigationAt = 0;
-  private hasPreloadedNearEnd = false;
+  private hasTriggeredNextBlob = false;
   private isAwaitingReplenishAdvance = false;
 
   // Store sync hook
@@ -90,10 +136,12 @@ export class AudioManager {
     if (window.__cloudbeats_audio__) {
       this.audio = window.__cloudbeats_audio__;
     } else {
-      // iOS WebKit forces AVAudioSessionCategoryPlayback on <video playsinline>,
-      // which bypasses the hardware Silent Switch even on insecure LAN origins (http://).
-      // HTMLAudioElement defaults to Ambient on non-HTTPS origins, muting during Silent mode.
-      if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      // On HTTPS (production / iOS PWA), HTMLAudioElement + navigator.audioSession="playback"
+      // provides reliable lockscreen auto-advance without HTMLVideoElement's stricter
+      // background visibility/suspension rules. Use <video playsinline> only on insecure
+      // HTTP LAN origins where <audio> respects the hardware Silent Switch.
+      const isInsecureHttp = window.location?.protocol === "http:";
+      if (isInsecureHttp && typeof document !== "undefined" && typeof document.createElement === "function") {
         const el = document.createElement("video");
         el.preload = "auto";
         el.setAttribute("playsinline", "true");
@@ -102,6 +150,13 @@ export class AudioManager {
         el.style.display = "none";
         el.setAttribute("aria-hidden", "true");
         this.audio = el as unknown as HTMLAudioElement;
+      } else if (typeof document !== "undefined" && typeof document.createElement === "function") {
+        const el = document.createElement("audio");
+        el.preload = "auto";
+        el.setAttribute("x-webkit-airplay", "allow");
+        el.style.display = "none";
+        el.setAttribute("aria-hidden", "true");
+        this.audio = el;
       } else {
         this.audio = new Audio();
       }
@@ -186,6 +241,12 @@ export class AudioManager {
       if (this.isTransitioning) return;
 
       if (this.shouldBePlaying) {
+        if (this.audio.ended) {
+          this.handleTrackEnded();
+          return;
+        }
+        // Ignore transient pause emitted asynchronously when swapping src before playback begins.
+        if (!this.hasStartedCurrentTrack && this.audio.readyState < 2) return;
         this.trace("media.unexpected-pause");
         this.scheduleRecovery();
       }
@@ -226,10 +287,11 @@ export class AudioManager {
         this.prepareNextTrack();
       }
 
-      // Preload next track 15-20s before current track finishes so lock-screen switch is instantaneous
-      if (this.shouldBePlaying && effectiveDuration > 0 && effectiveDuration - curTime <= 20 && !this.hasPreloadedNearEnd) {
-        this.hasPreloadedNearEnd = true;
-        this.prepareNextTrack();
+      // Download the next track's full Blob once the user is actively listening
+      // or approaching the end of the track so lock-screen switch is instantaneous (0ms).
+      if (this.shouldBePlaying && !this.hasTriggeredNextBlob && this.shouldPreloadNextBlob()) {
+        this.hasTriggeredNextBlob = true;
+        this.prepareNextTrack(true);
       }
 
       this.syncStore({ currentTime: curTime });
@@ -327,6 +389,12 @@ export class AudioManager {
       if (document.visibilityState === "hidden") {
         audioLogger.log("visibility = hidden");
         this.saveResumeState(true);
+        // Screen just locked / app backgrounded: immediately cache the next track Blob
+        // while the active audio session keeps network access alive.
+        if (this.shouldBePlaying && this.currentTrack) {
+          this.hasTriggeredNextBlob = true;
+          this.prepareNextTrack(true);
+        }
       } else if (document.visibilityState === "visible") {
         audioLogger.log("visibility = visible");
         this.reconcileBackgroundState();
@@ -574,7 +642,7 @@ export class AudioManager {
     this.pendingSeekTime = null;
     this.lastSyncedSecond = -1;
     this.shouldBePlaying = true;
-    this.hasPreloadedNearEnd = false;
+    this.hasTriggeredNextBlob = false;
 
     // Publish metadata immediately, and keep mediaSession playing so lock-screen does not drop session.
     updateMediaMetadata(track);
@@ -664,12 +732,14 @@ export class AudioManager {
 
   public addToQueue(track: Track) {
     this.queue.addToQueue(track);
+    this.hasTriggeredNextBlob = false;
     this.syncStore({ queue: this.queue.getRawQueue() });
     this.prepareNextTrack();
   }
 
   public playNextInQueue(track: Track) {
     this.queue.playNext(track);
+    this.hasTriggeredNextBlob = false;
     this.syncStore({
       queue: this.queue.getRawQueue(),
       priorityQueueCount: this.queue.getPriorityQueueCount(),
@@ -679,6 +749,7 @@ export class AudioManager {
 
   public removeFromQueue(index: number) {
     this.queue.removeFromQueue(index);
+    this.hasTriggeredNextBlob = false;
     this.syncStore({
       queue: this.queue.getRawQueue(),
       currentIndex: this.queue.getCurrentIndex(),
@@ -689,6 +760,7 @@ export class AudioManager {
 
   public clearQueue() {
     this.queue.clearQueue(true);
+    this.hasTriggeredNextBlob = false;
     this.syncStore({
       queue: this.queue.getRawQueue(),
       currentIndex: this.queue.getCurrentIndex(),
@@ -699,6 +771,7 @@ export class AudioManager {
 
   public setShuffle(shuffle: boolean) {
     this.queue.setShuffle(shuffle);
+    this.hasTriggeredNextBlob = false;
     this.syncStore({
       shuffle: this.queue.isShuffle(),
       currentIndex: this.queue.getCurrentIndex(),
@@ -708,6 +781,7 @@ export class AudioManager {
 
   public setRepeatMode(mode: RepeatMode) {
     this.queue.setRepeatMode(mode);
+    this.hasTriggeredNextBlob = false;
     this.syncStore({ repeatMode: mode });
     this.prepareNextTrack();
   }
@@ -730,15 +804,38 @@ export class AudioManager {
 
   // ─── Pre-warming & Autoplay ──────────────────────────────────────────────
 
-  public prepareNextTrack() {
+  private shouldPreloadNextBlob(): boolean {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return true;
+    }
+    const curTime = this.audio?.currentTime || 0;
+    if (curTime >= BLOB_PRELOAD_ELAPSED_SEC) return true;
+    const dur = this.getEffectiveDuration();
+    if (dur > 0 && dur - curTime <= BLOB_PRELOAD_REMAINING_SEC) return true;
+    return false;
+  }
+
+  public prepareNextTrack(forceBlob = false) {
     const upcoming = this.queue.getUpcomingTracks(2);
-    // Keep preparation for the new current track alive across a fast A -> B
-    // transition. Resolve two successors, but fetch a prefix only for nearest.
-    retainPreparedTracks([
-      ...(this.currentTrack ? [this.currentTrack.id] : []),
-      ...upcoming.map(track => track.id),
-    ]);
-    if (upcoming[0]) void prewarmNextTrack(upcoming[0]);
+    // Keep current + nearest successor eligible for local Blob URLs (max 2 blobs in RAM),
+    // while retaining lightweight signed URL metadata for two successors.
+    retainPreparedTracks(
+      [
+        ...(this.currentTrack ? [this.currentTrack.id] : []),
+        ...upcoming.map(track => track.id),
+      ],
+      [
+        ...(this.currentTrack ? [this.currentTrack.id] : []),
+        ...(upcoming[0] ? [upcoming[0].id] : []),
+      ]
+    );
+    if (upcoming[0]) {
+      if (forceBlob || this.shouldPreloadNextBlob()) {
+        void prewarmNextTrack(upcoming[0]);
+      } else {
+        void prewarmTrackMetadata(upcoming[0]);
+      }
+    }
     if (upcoming[1]) void prewarmTrackMetadata(upcoming[1]);
     const remaining = this.queue.getTracks().length - this.queue.getCurrentIndex();
     if (this.queue.isAutoplay() && remaining <= 5 && !this.recommendationRequest) {
@@ -952,7 +1049,10 @@ export class AudioManager {
     this.hasStartedCurrentTrack = false;
     this.clearEndTimer();
     const offlineUrl = getSyncOfflineTrackUrl(this.currentTrack.id);
-    const preparedUrl = !this.audio.error && this.recoveryAttempts === 1 ? getPreparedTrackUrl(this.currentTrack.id) : null;
+    const candidatePrepared = !this.audio.error && this.recoveryAttempts === 1 ? getPreparedTrackUrl(this.currentTrack.id) : null;
+    const preparedUrl = candidatePrepared && (candidatePrepared.startsWith("blob:") || candidatePrepared !== this.audio.src)
+      ? candidatePrepared
+      : null;
     const targetUrl = offlineUrl || preparedUrl || this.getStreamUrl(this.currentTrack, true);
     this.audio.src = targetUrl;
     this.resetProgressObservation();
@@ -1153,23 +1253,13 @@ export class AudioManager {
       return offlineUrl;
     }
     const preparedUrl = forceRefresh ? null : getPreparedTrackUrl(track.id);
+    if (preparedUrl) {
+      return preparedUrl;
+    }
 
     const parts = track.id.split(":");
-    const provider = parts.length > 1 ? parts[0] : (track.provider || "ytm");
     const providerTrackId = parts.length > 1 ? parts.slice(1).join(":") : track.id;
-
-    let targetUrl: string;
-    if (preparedUrl) {
-      targetUrl = preparedUrl;
-    } else {
-      targetUrl = `/stream-vault/stream?id=${encodeURIComponent(providerTrackId)}${forceRefresh ? "&refresh=1" : ""}`;
-    }
-    if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
-      const ticket = maskStreamUrl(targetUrl);
-      return `/stream-vault/stream?id=${encodeURIComponent(providerTrackId)}${forceRefresh ? "&refresh=1" : ""}&vault=${ticket}`;
-    }
-
-    return targetUrl;
+    return `/stream-vault/stream?id=${encodeURIComponent(providerTrackId)}${forceRefresh ? "&refresh=1" : ""}`;
   }
 }
 
