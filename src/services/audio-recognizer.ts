@@ -1,5 +1,7 @@
 "use client";
 
+import { audioManager } from "@/audio/AudioManager";
+
 const TARGET_SAMPLE_RATE = 16_000;
 
 export function encodeWav16kMono(
@@ -72,7 +74,7 @@ export function encodeWav16kMono(
 }
 
 export interface MicRecordingSession {
-  getWavSnapshot: () => Uint8Array;
+  getWavSnapshot: (isFinal?: boolean) => Promise<Uint8Array>;
   getDurationSeconds: () => number;
   stop: () => void;
 }
@@ -84,7 +86,7 @@ export function getMicErrorMessage(err: unknown): string {
 
   const name = err instanceof Error ? err.name : "";
   if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-    return "Izin mikrofon ditolak. Aktifkan izin mikrofon untuk situs ini di pengaturan browser lalu coba lagi.";
+    return "Izin mikrofon ditolak. Aktifkan izin mikrofon untuk Cloudio di Pengaturan browser/HP lalu coba lagi.";
   }
   if (name === "NotFoundError" || name === "DevicesNotFoundError") {
     return "Mikrofon tidak ditemukan di perangkat ini.";
@@ -96,6 +98,41 @@ export function getMicErrorMessage(err: unknown): string {
     return err.message;
   }
   return "Gagal mengakses mikrofon. Pastikan browser mendukung izin mikrofon.";
+}
+
+function pickRecorderMimeType(): string | undefined {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return undefined;
+  }
+  const candidates = [
+    "audio/mp4",
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+  ];
+  for (const mime of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    } catch {}
+  }
+  return undefined;
+}
+
+function mixAudioBufferToMono(audioBuffer: AudioBuffer): Float32Array {
+  const length = audioBuffer.length;
+  const channels = audioBuffer.numberOfChannels;
+  if (channels <= 1) {
+    return new Float32Array(audioBuffer.getChannelData(0));
+  }
+  const out = new Float32Array(length);
+  const scale = 1 / channels;
+  for (let c = 0; c < channels; c++) {
+    const ch = audioBuffer.getChannelData(c);
+    for (let i = 0; i < length; i++) {
+      out[i] += ch[i] * scale;
+    }
+  }
+  return out;
 }
 
 export async function startMicRecording(options: {
@@ -114,34 +151,55 @@ export async function startMicRecording(options: {
     throw new Error("Browser ini belum mendukung rekaman mikrofon.");
   }
 
-  let stream: MediaStream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 1,
-      },
-    });
-  } catch (err) {
-    const name = err instanceof Error ? err.name : "";
-    if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError") {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } else {
-      throw err;
-    }
-  }
-
   const AudioCtx =
     window.AudioContext ||
     (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) {
-    stream.getTracks().forEach((t) => t.stop());
     throw new Error("AudioContext tidak didukung oleh browser ini.");
   }
 
+  audioManager.setMicRecordingActive(true);
+
   const audioCtx = new AudioCtx();
+  if (audioCtx.state === "suspended") {
+    void audioCtx.resume().catch(() => {});
+  }
+
+  let stream: MediaStream;
+  try {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+    } catch (err) {
+      const name = err instanceof Error ? err.name : "";
+      if (
+        name === "NotAllowedError" ||
+        name === "PermissionDeniedError" ||
+        name === "NotFoundError" ||
+        name === "DevicesNotFoundError"
+      ) {
+        throw err;
+      }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+  } catch (err) {
+    void audioCtx.close().catch(() => {});
+    audioManager.setMicRecordingActive(false);
+    throw err;
+  }
+
+  try {
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (session) {
+      session.type = "play-and-record";
+    }
+  } catch {}
+
   if (audioCtx.state === "suspended") {
     await audioCtx.resume().catch(() => {});
   }
@@ -153,10 +211,11 @@ export async function startMicRecording(options: {
 
   const processor = audioCtx.createScriptProcessor(4096, 1, 1);
   const silentGain = audioCtx.createGain();
-  silentGain.gain.value = 0;
+  silentGain.gain.value = 0.00001;
 
   const chunks: Float32Array[] = [];
   let totalSamples = 0;
+  let pcmPeak = 0;
   const maxSamples = Math.ceil((options.maxSeconds ?? 13) * audioCtx.sampleRate);
   let stopped = false;
 
@@ -164,7 +223,14 @@ export async function startMicRecording(options: {
     if (stopped || totalSamples >= maxSamples) return;
     const channelData = event.inputBuffer.getChannelData(0);
     const copy = new Float32Array(channelData.length);
-    copy.set(channelData);
+    let localPeak = 0;
+    for (let i = 0; i < channelData.length; i++) {
+      const s = channelData[i];
+      copy[i] = s;
+      const abs = Math.abs(s);
+      if (abs > localPeak) localPeak = abs;
+    }
+    if (localPeak > pcmPeak) pcmPeak = localPeak;
     chunks.push(copy);
     totalSamples += copy.length;
   };
@@ -174,18 +240,85 @@ export async function startMicRecording(options: {
   processor.connect(silentGain);
   silentGain.connect(audioCtx.destination);
 
+  let recorder: MediaRecorder | null = null;
+  let recorderMimeType: string | undefined;
+  let recordedBlobs: Blob[] = [];
+  const startMediaRecorder = () => {
+    if (stopped || typeof MediaRecorder === "undefined") return;
+    recordedBlobs = [];
+    try {
+      recorderMimeType = pickRecorderMimeType();
+      const nextRecorder = recorderMimeType
+        ? new MediaRecorder(stream, { mimeType: recorderMimeType })
+        : new MediaRecorder(stream);
+      nextRecorder.ondataavailable = (evt) => {
+        if (evt.data && evt.data.size > 0) {
+          recordedBlobs.push(evt.data);
+        }
+      };
+      nextRecorder.start();
+      recorder = nextRecorder;
+    } catch {
+      recorder = null;
+    }
+  };
+  startMediaRecorder();
+
+  const stopRecorderAndCollect = async (): Promise<Blob | null> => {
+    const activeRecorder = recorder;
+    if (!activeRecorder) return null;
+    recorder = null;
+    if (activeRecorder.state === "inactive") {
+      if (recordedBlobs.length === 0) return null;
+      return new Blob(recordedBlobs, {
+        type: recorderMimeType || recordedBlobs[0].type || "audio/mp4",
+      });
+    }
+    await new Promise<void>((resolve) => {
+      const done = () => resolve();
+      const fallbackTimer = setTimeout(done, 800);
+      activeRecorder.addEventListener(
+        "stop",
+        () => {
+          clearTimeout(fallbackTimer);
+          done();
+        },
+        { once: true }
+      );
+      try {
+        activeRecorder.stop();
+      } catch {
+        clearTimeout(fallbackTimer);
+        done();
+      }
+    });
+    if (recordedBlobs.length === 0) return null;
+    return new Blob(recordedBlobs, {
+      type: recorderMimeType || recordedBlobs[0].type || "audio/mp4",
+    });
+  };
+
   let rafId = 0;
   const freqData = new Uint8Array(analyser.frequencyBinCount);
+  const timeData = new Uint8Array(analyser.fftSize);
 
   const tickLevel = () => {
     if (stopped) return;
     analyser.getByteFrequencyData(freqData);
-    let sum = 0;
+    let freqSum = 0;
     for (let i = 0; i < freqData.length; i++) {
-      sum += freqData[i];
+      freqSum += freqData[i];
     }
-    const avg = sum / (freqData.length * 255);
-    const normalized = Math.min(1, avg * 2.4);
+    const freqAvg = freqSum / (freqData.length * 255);
+
+    analyser.getByteTimeDomainData(timeData);
+    let rmsSum = 0;
+    for (let i = 0; i < timeData.length; i++) {
+      const centered = (timeData[i] - 128) / 128;
+      rmsSum += centered * centered;
+    }
+    const rms = Math.sqrt(rmsSum / timeData.length);
+    const normalized = Math.min(1, Math.max(freqAvg * 2.4, rms * 3.8));
     options.onLevel?.(normalized);
     rafId = window.requestAnimationFrame(tickLevel);
   };
@@ -200,6 +333,11 @@ export async function startMicRecording(options: {
       window.cancelAnimationFrame(rafId);
       rafId = 0;
     }
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+      } catch {}
+    }
     try {
       processor.onaudioprocess = null;
       source.disconnect();
@@ -213,16 +351,50 @@ export async function startMicRecording(options: {
       } catch {}
     });
     void audioCtx.close().catch(() => {});
+    audioManager.setMicRecordingActive(false);
   };
 
-  const getWavSnapshot = (): Uint8Array => {
-    const merged = new Float32Array(totalSamples);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.length;
+  const getWavSnapshot = async (isFinal = false): Promise<Uint8Array> => {
+    const minPcmSamples = Math.floor(audioCtx.sampleRate * 0.8);
+    if (totalSamples >= minPcmSamples && pcmPeak > 0.00015) {
+      const merged = new Float32Array(totalSamples);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.length;
+      }
+      return encodeWav16kMono(merged, audioCtx.sampleRate);
     }
-    return encodeWav16kMono(merged, audioCtx.sampleRate);
+
+    const blob = await stopRecorderAndCollect();
+    if (!isFinal && !stopped) {
+      startMediaRecorder();
+    }
+
+    if (blob && blob.size > 0) {
+      try {
+        const arrayBuf = await blob.arrayBuffer();
+        const decoded = await audioCtx.decodeAudioData(arrayBuf.slice(0));
+        const mono = mixAudioBufferToMono(decoded);
+        if (mono.length >= Math.floor(decoded.sampleRate * 0.5)) {
+          return encodeWav16kMono(mono, decoded.sampleRate);
+        }
+      } catch {}
+    }
+
+    if (totalSamples >= minPcmSamples) {
+      const merged = new Float32Array(totalSamples);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.length;
+      }
+      return encodeWav16kMono(merged, audioCtx.sampleRate);
+    }
+
+    throw new Error(
+      "Mikrofon belum menangkap suara. Pastikan izin mikrofon aktif di Pengaturan HP/Safari lalu coba lagi."
+    );
   };
 
   const getDurationSeconds = (): number => {

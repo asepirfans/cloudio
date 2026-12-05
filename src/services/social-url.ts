@@ -1,6 +1,6 @@
 export type SocialPlatform = "tiktok" | "instagram" | "youtube";
 
-const TIKTOK_URL_RE = /https?:\/\/(?:(?:www|vt|vm|m)\.)?tiktok\.com\/\S+/i;
+const TIKTOK_URL_RE = /https?:\/\/(?:(?:www|vt|vm|m|lite|t)\.)?tiktok\.com\/\S+/i;
 const INSTAGRAM_URL_RE = /https?:\/\/(?:(?:www|m)\.)?instagram\.com\/(?:reel|reels|p|share)\/\S+/i;
 const YOUTUBE_URL_RE = /https?:\/\/(?:(?:www|m|music)\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)\S+/i;
 

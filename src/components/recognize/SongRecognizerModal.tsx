@@ -185,7 +185,8 @@ export function SongRecognizerModal({ open, onClose }: SongRecognizerModalProps)
       if (runIdRef.current !== myRunId) return;
 
       setPhase("analyzing");
-      const firstWav = session.getWavSnapshot();
+      const firstWav = await session.getWavSnapshot(false);
+      if (runIdRef.current !== myRunId) return;
       const ctrl1 = new AbortController();
       abortRef.current = ctrl1;
 
@@ -209,7 +210,8 @@ export function SongRecognizerModal({ open, onClose }: SongRecognizerModalProps)
       if (runIdRef.current !== myRunId) return;
 
       setPhase("analyzing");
-      const secondWav = session.getWavSnapshot();
+      const secondWav = await session.getWavSnapshot(true);
+      if (runIdRef.current !== myRunId) return;
       session.stop();
       sessionRef.current = null;
       if (timerRef.current) {
@@ -317,20 +319,19 @@ export function SongRecognizerModal({ open, onClose }: SongRecognizerModalProps)
       setErrorMessage(null);
       setAddedToQueue(false);
       setElapsedMs(0);
-      if (tab === "mic") {
-        void startDetection();
-      } else {
-        setPhase("idle");
-      }
+      setPhase("idle");
     },
-    [activeTab, startDetection, stopActiveCapture]
+    [activeTab, stopActiveCapture]
   );
 
   useEffect(() => {
     if (open) {
       setActiveTab("mic");
       setLinkInput("");
-      void startDetection();
+      setPhase("idle");
+      setResult(null);
+      setErrorMessage(null);
+      setElapsedMs(0);
     } else {
       stopActiveCapture();
       setPhase("idle");
@@ -341,7 +342,7 @@ export function SongRecognizerModal({ open, onClose }: SongRecognizerModalProps)
     return () => {
       stopActiveCapture();
     };
-  }, [open, startDetection, stopActiveCapture]);
+  }, [open, stopActiveCapture]);
 
   useEffect(() => {
     if (!open) return;
@@ -423,7 +424,7 @@ export function SongRecognizerModal({ open, onClose }: SongRecognizerModalProps)
       }}
     >
       <div
-        className="relative w-full max-w-md rounded-3xl border border-white/[0.09] bg-[#141416] shadow-[0_24px_70px_rgba(0,0,0,0.75)] overflow-hidden"
+        className="relative w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl border border-white/[0.09] bg-[#141416] shadow-[0_24px_70px_rgba(0,0,0,0.75)]"
         onClick={(e) => e.stopPropagation()}
       >
         {phase === "matched" && displayArtwork && (
@@ -523,8 +524,7 @@ export function SongRecognizerModal({ open, onClose }: SongRecognizerModalProps)
                     }
                   }}
                   placeholder="https://vt.tiktok.com/... atau link IG Reels"
-                  className="w-full px-4 py-3 rounded-xl bg-white/[0.06] border border-white/12 text-xs text-white placeholder-white/40 outline-none focus:border-sky-400/60 transition-colors"
-                  autoFocus
+                  className="w-full px-4 py-3 rounded-xl bg-white/[0.06] border border-white/12 text-base sm:text-xs text-white placeholder-white/40 outline-none focus:border-sky-400/60 transition-colors"
                 />
                 <button
                   type="submit"
@@ -558,6 +558,29 @@ export function SongRecognizerModal({ open, onClose }: SongRecognizerModalProps)
               >
                 Batal
               </button>
+            </div>
+          )}
+
+          {activeTab === "mic" && phase === "idle" && (
+            <div className="flex flex-col items-center text-center py-5">
+              <button
+                type="button"
+                onClick={() => void startDetection()}
+                className="group relative w-40 h-40 flex items-center justify-center mb-5 cursor-pointer touch-manipulation active:scale-95 transition-transform"
+                aria-label="Mulai mendengarkan lagu"
+              >
+                <span className="absolute inset-1 rounded-full bg-[#42b4ec]/12 border border-[#42b4ec]/25 group-hover:scale-105 transition-transform" />
+                <span className="relative w-28 h-28 rounded-full bg-[#42b4ec] group-hover:bg-[#59c0f2] shadow-[0_14px_36px_rgba(0,0,0,0.45)] flex items-center justify-center transition-colors">
+                  <AudioLines size={40} className="text-[#090b0e]" strokeWidth={2.3} />
+                </span>
+              </button>
+
+              <h3 className="text-lg font-bold text-white tracking-tight">
+                Ketuk untuk Mendengarkan
+              </h3>
+              <p className="text-xs text-white/55 mt-1.5 max-w-xs leading-relaxed">
+                Dekatkan HP ke sumber musik yang sedang diputar. Cloudio akan mengenali judul lagu dalam beberapa detik.
+              </p>
             </div>
           )}
 

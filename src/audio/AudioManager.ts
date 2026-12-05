@@ -115,6 +115,7 @@ export class AudioManager {
   private lastRemoteNavigationAt = 0;
   private hasTriggeredNextBlob = false;
   private isAwaitingReplenishAdvance = false;
+  private micRecordingActive = false;
 
   private storeSync: AudioManagerStoreSync | null = null;
 
@@ -418,9 +419,27 @@ export class AudioManager {
   }
 
   private ensureAudioSessionPlayback() {
+    if (this.micRecordingActive) return;
     try {
       const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
       if (session && session.type !== "playback") {
+        session.type = "playback";
+      }
+    } catch {}
+  }
+
+  public setMicRecordingActive(active: boolean) {
+    this.micRecordingActive = active;
+    if (active && this.shouldBePlaying) {
+      this.pause();
+    }
+    try {
+      const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+      if (!session) return;
+      if (active) {
+        session.type = "auto";
+        session.type = "play-and-record";
+      } else {
         session.type = "playback";
       }
     } catch {}
