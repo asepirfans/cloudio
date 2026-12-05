@@ -37,7 +37,6 @@ export class YouTubeMusicProvider implements MusicProvider {
       const res = songSearch;
       let songs = res?.songs?.contents || [];
 
-      // Smart lyric fallback: If 0 songs and query contains multiple words (like a lyric snippet)
       if (songs.length === 0 && query.trim().includes(" ")) {
         try {
           const lyricRes = await yt.music.search(`${query} lyric`, { type: "song" });
@@ -45,7 +44,6 @@ export class YouTubeMusicProvider implements MusicProvider {
             songs = lyricRes.songs.contents;
           }
         } catch {
-          // ignore fallback error
         }
       }
 
@@ -59,7 +57,6 @@ export class YouTubeMusicProvider implements MusicProvider {
         });
 
       const artists: Artist[] = [];
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const rawArtists = (
         (artistSearch as any)?.artists?.contents ||
         (artistSearch as any)?.contents ||
@@ -81,21 +78,18 @@ export class YouTubeMusicProvider implements MusicProvider {
         }
       }
 
-      // Check if search query is directly matching artist name
       const cleanQ = query.toLowerCase().trim();
       const topArtist = artists[0];
       let isArtistMatch = false;
 
       if (topArtist && cleanQ.length >= 2) {
         const aName = topArtist.name.toLowerCase().trim();
-        // True only if user searched directly for this artist name
         if (cleanQ === aName || aName.startsWith(cleanQ) || cleanQ.startsWith(aName)) {
           isArtistMatch = true;
         }
       }
 
       const albums: Album[] = [];
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const rawAlbums = ((albumSearch as any)?.albums?.contents || (albumSearch as any)?.contents || []) as any[];
       const seenAlbums = new Set<string>();
       if (Array.isArray(rawAlbums)) {
@@ -183,7 +177,6 @@ export class YouTubeMusicProvider implements MusicProvider {
         yt.music.search("Pop Akustik Indonesia Populer", { type: "song" }).catch(() => null),
       ]);
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const filterSongs = (rawList: any[] = []): Track[] => {
         const seen = new Set<string>();
         return rawList
@@ -221,7 +214,6 @@ export class YouTubeMusicProvider implements MusicProvider {
     try {
       const yt = await getYtClient();
       const artist = await yt.music.getArtist(artistId);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const songs = (artist as any).songs?.contents || [];
       return songs.map((s: unknown) => normalizeYouTubeMusicTrack(s));
     } catch (err) {
@@ -237,7 +229,6 @@ export class YouTubeMusicProvider implements MusicProvider {
       const album = await yt.music.getAlbum(cleanId);
       if (!album) return null;
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const header = album.header as any;
       const title = header?.title?.toString() || "Unknown Album";
       const artist =
@@ -247,7 +238,6 @@ export class YouTubeMusicProvider implements MusicProvider {
       const year = header?.subtitle?.toString() || "";
       const artworkUrl = header?.thumbnail?.contents?.[0]?.url || "";
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const rawTracks = (album.contents || []) as any[];
       const tracks: Track[] = rawTracks
         .map((t, idx) => {
@@ -297,7 +287,6 @@ export class YouTubeMusicProvider implements MusicProvider {
       const artist = await yt.music.getArtist(cleanId);
       if (!artist) return null;
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const header = artist.header as any;
       const name = header?.title?.toString() || "Unknown Artist";
       const artworkUrl =
@@ -307,9 +296,7 @@ export class YouTubeMusicProvider implements MusicProvider {
       const description = header?.description?.toString() || undefined;
       const subscriberCount = header?.subscribers?.toString() || undefined;
 
-      // Fetch popular songs of this artist
       const songRes = await yt.music.search(name, { type: "song" }).catch(() => null);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const rawSongs = (songRes?.songs?.contents || []) as any[];
 
       const seen = new Set<string>();

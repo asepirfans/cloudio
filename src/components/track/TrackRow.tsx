@@ -6,6 +6,7 @@ import { Play, MoreHorizontal, ListPlus, Check, Download } from "lucide-react";
 import { usePlayerStore } from "@/stores/player-store";
 import { playTrackDirectly } from "@/player/audio-engine";
 import { useOfflineStorage } from "@/hooks/useOfflineStorage";
+import { AudioEqualizer } from "@/components/ui/AudioEqualizer";
 import { TrackActionsModal } from "./TrackActionsModal";
 import type { Track } from "@/types/music";
 
@@ -84,13 +85,12 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick, onSe
       tabIndex={0}
       onKeyDown={(e) => e.key === "Enter" && handlePlay()}
     >
-      {/* Index / active indicator */}
-      <div className="w-7 text-center shrink-0">
-        {isActive && isPlaying ? (
-          <span className="text-accent text-xs font-mono">▶</span>
+      <div className="w-7 flex items-center justify-center shrink-0">
+        {isActive ? (
+          <AudioEqualizer isPlaying={isPlaying} size="sm" bars={3} />
         ) : (
           <span
-            className="text-xs"
+            className="text-xs font-mono"
             style={{ color: "var(--color-text-muted)" }}
           >
             {index !== undefined ? index + 1 : ""}
@@ -98,7 +98,6 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick, onSe
         )}
       </div>
 
-      {/* Artwork */}
       <div className="w-10 h-10 rounded-md overflow-hidden shrink-0 relative">
         {track.artworkUrl ? (
           <Image
@@ -116,13 +115,11 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick, onSe
             style={{ backgroundColor: "var(--color-overlay)" }}
           />
         )}
-        {/* Play overlay on hover */}
         <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-fast flex items-center justify-center">
           <Play size={14} className="text-white ml-0.5" aria-hidden="true" />
         </div>
       </div>
 
-      {/* Track info */}
       <div className="flex-1 min-w-0">
         <p
           className="text-sm font-medium truncate"
@@ -151,7 +148,6 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick, onSe
         </p>
       </div>
 
-      {/* Add to Queue button with clear affordance */}
       <button
         type="button"
         onClick={handleAddToQueue}
@@ -177,7 +173,6 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick, onSe
         )}
       </button>
 
-      {/* Menu button: accessible on mobile and desktop */}
       <button
         type="button"
         onClick={(e) => {
@@ -194,7 +189,6 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick, onSe
         <MoreHorizontal size={16} aria-hidden="true" />
       </button>
 
-      {/* Action modal for options like playlist & offline */}
       <TrackActionsModal
         track={track}
         isOpen={showActionsModal}

@@ -7,7 +7,6 @@ export const metadata: Metadata = {
   description: "Discover trending music, Indonesian hits, and global favorites on Cloudio.",
 };
 
-// Revalidate home feed every 1 hour to fetch fresh popular songs from YouTube Music
 export const revalidate = 3600;
 
 export default async function HomePage() {

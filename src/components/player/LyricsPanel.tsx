@@ -21,9 +21,11 @@ import type { Lyrics, RepeatMode } from "@/types/music";
 
 interface LyricsPanelProps {
   onClose?: () => void;
+  embedded?: boolean;
+  headerLeft?: React.ReactNode;
 }
 
-export function LyricsPanel({ onClose }: LyricsPanelProps) {
+export function LyricsPanel({ onClose, embedded = false, headerLeft }: LyricsPanelProps) {
   const {
     currentTrack,
     currentTime,
@@ -53,17 +55,14 @@ export function LyricsPanel({ onClose }: LyricsPanelProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
 
-  // Auto-scroll controls
   const [autoScroll, setAutoScroll] = useState(true);
   const [isUserScrolling, setIsUserScrolling] = useState(false);
 
-  // Translation controls
   const [showTranslate, setShowTranslate] = useState(false);
   const [translatedLines, setTranslatedLines] = useState<string[] | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
   const [sourceLang, setSourceLang] = useState<string | null>(null);
 
-  // Manual search controls
   const [manualQuery, setManualQuery] = useState("");
   const [isSearchingManual, setIsSearchingManual] = useState(false);
 
@@ -71,7 +70,6 @@ export function LyricsPanel({ onClose }: LyricsPanelProps) {
   const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
   const userScrollTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Fetch lyrics when track changes
   useEffect(() => {
     if (!currentTrack) return;
 
@@ -151,7 +149,6 @@ export function LyricsPanel({ onClose }: LyricsPanelProps) {
     }
   };
 
-  // Handle translation fetching
   const fetchTranslation = useCallback(async (currentLyrics: Lyrics) => {
     let lines: string[] = [];
     if (currentLyrics.synced) {
@@ -182,7 +179,6 @@ export function LyricsPanel({ onClose }: LyricsPanelProps) {
     }
   }, []);
 
-  // Auto-translate if user already enabled translate mode previously
   useEffect(() => {
     if (showTranslate && lyrics && !translatedLines && !isTranslating) {
       fetchTranslation(lyrics);
@@ -197,14 +193,12 @@ export function LyricsPanel({ onClose }: LyricsPanelProps) {
     }
   };
 
-  // Find current active lyric line index
   const currentLineIndex = lyrics?.synced
     ? lyrics.synced.reduce((acc, line, i) => {
         return currentTime >= line.time ? i : acc;
       }, 0)
     : -1;
 
-  // Scroll to active line
   const scrollToActiveLine = useCallback(() => {
     if (currentLineIndex < 0) return;
     const activeEl = lineRefs.current[currentLineIndex];
@@ -216,13 +210,11 @@ export function LyricsPanel({ onClose }: LyricsPanelProps) {
     }
   }, [currentLineIndex]);
 
-  // Auto-scroll on current line change
   useEffect(() => {
     if (!autoScroll || isUserScrolling || currentLineIndex < 0) return;
     scrollToActiveLine();
   }, [currentLineIndex, autoScroll, isUserScrolling, scrollToActiveLine]);
 
-  // Handle manual scroll by user
   const handleScroll = () => {
     if (!autoScroll) return;
 
@@ -230,13 +222,11 @@ export function LyricsPanel({ onClose }: LyricsPanelProps) {
     if (userScrollTimeoutRef.current) {
       clearTimeout(userScrollTimeoutRef.current);
     }
-    // Automatically re-engage auto-scroll after 4 seconds of idle
     userScrollTimeoutRef.current = setTimeout(() => {
       setIsUserScrolling(false);
     }, 4000);
   };
 
-  // Click on a line to jump/seek to that timestamp
   const handleLineClick = (lineTime: number) => {
     seek(lineTime);
     setIsUserScrolling(false);
@@ -246,27 +236,67 @@ export function LyricsPanel({ onClose }: LyricsPanelProps) {
   };
 
   return (
-    <div className="relative flex flex-col h-full w-full max-w-full overflow-hidden bg-gradient-to-b from-[#141d26] via-[#0d131a] to-[#080b0e]">
-      {/* Header bar (Desktop only — on mobile, FullPlayer header displays song title & artist) */}
-      <div className="hidden md:flex items-center justify-between mb-2 shrink-0 px-4 pt-2 pb-2 border-b border-white/5">
-        <div className="flex items-center gap-2">
-          <h2 className="text-base font-semibold" style={{ color: "var(--color-text-primary)" }}>
-            Lirik
-          </h2>
+    <div className="relative flex flex-col h-full w-full max-w-full overflow-hidden bg-transparent">
+      {embedded ? (
+        <div className="flex items-center justify-between gap-3 shrink-0 h-14 px-5 border-b border-white/[0.06]">
+          <div className="flex items-center gap-2 min-w-0">
+            {headerLeft || (
+              <>
+                <Mic2 size={16} className="text-[#42b4ec] shrink-0" aria-hidden="true" />
+                <h2 className="text-sm font-semibold text-[#f4f2ee]">Lirik Sinkron</h2>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {lyrics?.source && (
+              <span className="hidden xl:inline text-[11px] text-white/35 truncate max-w-[140px]">
+                {lyrics.source}
+              </span>
+            )}
+            {lyrics && (
+              <button
+                type="button"
+                onClick={handleToggleTranslate}
+                disabled={isTranslating}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all active:scale-95 cursor-pointer select-none ${
+                  showTranslate
+                    ? "bg-[#f3c978] text-[#111113] font-semibold"
+                    : "bg-white/[0.06] text-white/80 border border-white/10 hover:bg-white/[0.12] hover:text-white"
+                }`}
+                title={showTranslate ? "Matikan terjemahan" : "Terjemahkan ke Bahasa Indonesia"}
+                aria-label="Terjemahkan lirik ke bahasa Indonesia"
+              >
+                {isTranslating ? (
+                  <Loader2 size={13} className="animate-spin shrink-0" />
+                ) : (
+                  <Languages size={14} strokeWidth={2.2} className="shrink-0" />
+                )}
+                <span>{showTranslate ? "Terjemahan" : "Terjemahkan"}</span>
+              </button>
+            )}
+          </div>
         </div>
+      ) : (
+        <div className="hidden lg:flex items-center justify-between mb-2 shrink-0 px-4 pt-2 pb-2 border-b border-white/5">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold" style={{ color: "var(--color-text-primary)" }}>
+              Lirik
+            </h2>
+          </div>
 
-        {onClose && (
-          <button
-            onClick={onClose}
-            className="touch-target p-1.5 rounded-lg transition-fast text-muted hover:text-secondary cursor-pointer"
-            aria-label="Close lyrics"
-          >
-            <X size={20} aria-hidden="true" />
-          </button>
-        )}
-      </div>
+          {onClose && (
+            <button
+              onClick={onClose}
+              className="touch-target p-1.5 rounded-lg transition-fast text-muted hover:text-secondary cursor-pointer"
+              aria-label="Close lyrics"
+            >
+              <X size={20} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
 
-      {/* Loading state */}
       {loading && (
         <div className="flex-1 flex flex-col items-center justify-center gap-2">
           <Loader2 size={24} className="animate-spin text-sky-400" />
@@ -276,7 +306,6 @@ export function LyricsPanel({ onClose }: LyricsPanelProps) {
         </div>
       )}
 
-      {/* Error state with Manual Search */}
       {!loading && error && (
         <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center px-6 max-w-sm mx-auto animate-in fade-in duration-200">
           <div className="w-12 h-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center text-white/40">
@@ -315,197 +344,207 @@ export function LyricsPanel({ onClose }: LyricsPanelProps) {
         </div>
       )}
 
-      {/* Lyrics Content */}
       {!loading && lyrics && (
-        <div
-          ref={scrollContainerRef}
-          onScroll={handleScroll}
-          className="flex-1 overflow-y-auto space-y-4 sm:space-y-6 scroll-smooth scrollbar-hide px-5 sm:px-8 select-none"
-          style={{
-            paddingTop: "16vh",
-            paddingBottom: "24vh",
-            fontFamily: '-apple-system, BlinkMacSystemFont, "Circular", "Inter", sans-serif',
-            maskImage: "linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%)",
-            WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%)",
-          }}
-          aria-live="polite"
-          aria-label="Lyrics"
-        >
-          {lyrics.synced ? (
-            lyrics.synced.map((line, i) => {
-              const isCurrent = i === currentLineIndex;
-              const isPast = i < currentLineIndex;
-              const translation = showTranslate && translatedLines ? translatedLines[i] : null;
+        <div className="relative flex-1 min-h-0 flex flex-col">
+          <div
+            ref={scrollContainerRef}
+            onScroll={handleScroll}
+            className={
+              embedded
+                ? "flex-1 overflow-y-auto space-y-5 scroll-smooth scrollbar-hide px-7 xl:px-9 select-none"
+                : "flex-1 overflow-y-auto space-y-5 sm:space-y-6 scroll-smooth scrollbar-hide px-6 sm:px-8 select-none"
+            }
+            style={{
+              paddingTop: embedded ? "10vh" : "13vh",
+              paddingBottom: embedded ? "18vh" : "20vh",
+              fontFamily: '-apple-system, BlinkMacSystemFont, "Inter", sans-serif',
+              maskImage: "linear-gradient(to bottom, transparent 0%, black 10%, black 88%, transparent 100%)",
+              WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, black 10%, black 88%, transparent 100%)",
+            }}
+            aria-live="polite"
+            aria-label="Lyrics"
+          >
+            {lyrics.synced ? (
+              lyrics.synced.map((line, i) => {
+                const isCurrent = i === currentLineIndex;
+                const isPast = i < currentLineIndex;
+                const distance = Math.abs(i - currentLineIndex);
+                const shouldSoftBlur = !isCurrent && !isUserScrolling && distance >= 3;
+                const translation = showTranslate && translatedLines ? translatedLines[i] : null;
 
-              return (
-                <div
-                  key={i}
-                  ref={(el) => {
-                    lineRefs.current[i] = el;
-                  }}
-                  onClick={() => handleLineClick(line.time)}
-                  className="flex flex-col py-2.5 px-0 transition-all duration-300 cursor-pointer touch-manipulation"
-                >
-                  {/* Original line - Fluid Spotify typography */}
-                  <p
-                    className={`transition-all duration-300 tracking-tight leading-snug select-none ${
-                      isCurrent
-                        ? "text-white font-black text-2xl sm:text-3xl md:text-4xl opacity-100 scale-[1.02] origin-left drop-shadow-sm"
-                        : isPast
-                        ? "text-white/40 hover:text-white/70 font-extrabold text-xl sm:text-2xl md:text-3xl opacity-60"
-                        : "text-white/25 hover:text-white/60 font-extrabold text-xl sm:text-2xl md:text-3xl opacity-40"
+                return (
+                  <div
+                    key={i}
+                    ref={(el) => {
+                      lineRefs.current[i] = el;
+                    }}
+                    onClick={() => handleLineClick(line.time)}
+                    className={`flex flex-col py-1.5 px-0 transition-all duration-300 cursor-pointer touch-manipulation ${
+                      shouldSoftBlur ? "blur-[0.45px]" : "blur-0"
                     }`}
                   >
-                    {line.text || "\u00A0"}
-                  </p>
-
-                  {/* Indonesian translated line - Grey before/after active, vibrant amber only when active */}
-                  {translation && (
                     <p
-                      className={`transition-all duration-300 leading-normal select-none ${
+                      className={`transition-all duration-300 tracking-tight select-none origin-left ${
                         isCurrent
-                          ? "text-amber-300 font-bold text-base sm:text-lg md:text-xl drop-shadow-sm mt-1 opacity-100"
+                          ? "text-[#f8f6f2] font-extrabold text-[26px] sm:text-3xl md:text-[34px] leading-[1.24] opacity-100 scale-[1.015] drop-shadow-[0_2px_14px_rgba(0,0,0,0.4)]"
                           : isPast
-                          ? "text-white/40 font-medium text-sm sm:text-base mt-0.5 opacity-60"
-                          : "text-white/25 font-medium text-sm sm:text-base mt-0.5 opacity-40"
+                          ? "text-white/32 hover:text-white/65 font-bold text-[20px] sm:text-2xl md:text-[26px] leading-[1.32]"
+                          : "text-white/42 hover:text-white/75 font-bold text-[20px] sm:text-2xl md:text-[26px] leading-[1.32]"
                       }`}
                     >
-                      {translation}
+                      {line.text || "\u00A0"}
                     </p>
-                  )}
-                </div>
-              );
-            })
-          ) : (
-            <div className="pt-8 pb-16 space-y-5">
-              {showTranslate && translatedLines ? (
-                lyrics.plain?.split("\n").map((orig, idx) => (
-                  <div key={idx} className="space-y-1 text-left">
-                    <p className="text-xl sm:text-2xl text-white font-bold">{orig || "\u00A0"}</p>
-                    {translatedLines[idx] && (
-                      <p className="text-base sm:text-lg text-amber-300 font-medium">{translatedLines[idx]}</p>
+
+                    {translation && (
+                      <p
+                        className={`transition-all duration-300 leading-normal select-none ${
+                          isCurrent
+                            ? "text-[#f3c978] font-semibold text-[15px] sm:text-lg md:text-xl mt-1.5 opacity-100"
+                            : "text-white/35 font-medium text-[13px] sm:text-base mt-1"
+                        }`}
+                      >
+                        {translation}
+                      </p>
                     )}
                   </div>
-                ))
-              ) : (
-                <pre
-                  className="text-xl sm:text-2xl leading-relaxed font-bold whitespace-pre-wrap font-sans text-left text-white/80"
-                >
-                  {lyrics.plain}
-                </pre>
-              )}
-            </div>
+                );
+              })
+            ) : (
+              <div className="pt-6 pb-16 space-y-5">
+                {showTranslate && translatedLines ? (
+                  lyrics.plain?.split("\n").map((orig, idx) => (
+                    <div key={idx} className="space-y-1 text-left">
+                      <p className="text-xl sm:text-2xl text-[#f4f2ee] font-bold leading-snug">{orig || "\u00A0"}</p>
+                      {translatedLines[idx] && (
+                        <p className="text-sm sm:text-base text-[#f3c978] font-medium">{translatedLines[idx]}</p>
+                      )}
+                    </div>
+                  ))
+                ) : (
+                  <pre className="text-xl sm:text-2xl leading-relaxed font-bold whitespace-pre-wrap font-sans text-left text-[#f4f2ee]/85">
+                    {lyrics.plain}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+
+          {lyrics.synced && isUserScrolling && currentLineIndex >= 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsUserScrolling(false);
+                scrollToActiveLine();
+              }}
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#1a1a1e]/90 backdrop-blur-md border border-white/15 text-[#f4f2ee] text-xs font-semibold shadow-lg active:scale-95 transition-all cursor-pointer animate-in fade-in slide-in-from-bottom-2 duration-150"
+            >
+              <Mic2 size={12} className="text-[#42b4ec]" />
+              <span>Ikuti Lirik</span>
+            </button>
           )}
         </div>
       )}
 
-      {/* Bottom Music Player Bar (Sidebar Musik Bawah) */}
-      <div
-        className="w-full shrink-0 bg-gradient-to-t from-black via-black/90 to-transparent px-4 pt-3 pb-4 transition-all z-20"
-        style={{ paddingBottom: "max(1.25rem, env(safe-area-inset-bottom))" }}
-      >
-        {/* Actions row above Seek Bar */}
-        <div className="flex items-center justify-between mb-2 px-0.5">
-          {/* Crisp, Round Translation Toggle Button */}
-          {lyrics ? (
-            <div className="flex items-center gap-2.5">
+      {!embedded && (
+        <div
+          className="w-full shrink-0 bg-gradient-to-t from-[#0c0c0d]/95 via-[#0c0c0d]/78 to-transparent px-5 pt-3 pb-3 transition-all z-20"
+          style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}
+        >
+          <div className="flex items-center justify-between mb-1.5 px-0.5">
+            {lyrics ? (
               <button
+                type="button"
                 onClick={handleToggleTranslate}
                 disabled={isTranslating}
                 style={{ WebkitTapHighlightColor: "transparent" }}
-                className={`w-9 h-9 rounded-full transition-all active:scale-95 flex items-center justify-center cursor-pointer select-none ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer select-none ${
                   showTranslate
-                    ? "bg-amber-400 text-neutral-950 shadow-md shadow-amber-400/25 font-bold"
-                    : "bg-white/10 text-white border border-white/15 hover:bg-white/15"
+                    ? "bg-[#f3c978] text-[#111113]"
+                    : "bg-white/[0.08] text-white/85 border border-white/12 hover:bg-white/[0.14]"
                 }`}
                 title={showTranslate ? "Matikan terjemahan" : "Terjemahkan ke Bahasa Indonesia"}
                 aria-label="Terjemahkan lirik ke bahasa Indonesia"
               >
                 {isTranslating ? (
-                  <Loader2
-                    size={16}
-                    className={`animate-spin shrink-0 ${showTranslate ? "text-neutral-950" : "text-white"}`}
-                  />
+                  <Loader2 size={13} className="animate-spin shrink-0" />
                 ) : (
-                  <Languages
-                    size={17}
-                    strokeWidth={2.4}
-                    className={`shrink-0 ${showTranslate ? "text-neutral-950" : "text-white"}`}
-                  />
+                  <Languages size={14} strokeWidth={2.2} className="shrink-0" />
                 )}
+                <span>{showTranslate ? "Terjemahan" : "Terjemahkan"}</span>
               </button>
-            </div>
-          ) : (
-            <div />
-          )}
+            ) : (
+              <div />
+            )}
 
-          {lyrics?.source && (
-            <span className="text-[10px] text-white/40 tracking-tight font-medium select-none truncate max-w-[200px]">
-              {lyrics.source}
-            </span>
-          )}
-        </div>
-
-        {/* Spotify-style Seek Bar */}
-        <div className="w-full mb-3">
-          <SeekBar spotifyStyle showRemaining />
-        </div>
-
-        {/* Main Playback Row: Shuffle, Previous, Big White Circular Play/Pause, Next, Repeat */}
-        <div className="flex items-center justify-between px-2 sm:px-6">
-          <button
-            onClick={toggleShuffle}
-            className={`p-2 rounded-full transition-colors active:scale-90 cursor-pointer ${
-              shuffle ? "text-accent" : "text-white/40 hover:text-white"
-            }`}
-            aria-label="Acak antrean"
-          >
-            <Shuffle size={18} />
-          </button>
-
-          <div className="flex items-center gap-6">
-            <button
-              onClick={previous}
-              className="p-2 rounded-full text-white/70 hover:text-white active:scale-90 transition-transform cursor-pointer"
-              aria-label="Lagu sebelumnya"
-            >
-              <SkipBack size={22} strokeWidth={2} />
-            </button>
-
-            {/* Big White Circular Button Matching Spotify Screenshot */}
-            <button
-              onClick={handlePlayPause}
-              style={{ width: "56px", height: "56px", minWidth: "56px", minHeight: "56px" }}
-              className="rounded-full bg-white text-black flex items-center justify-center shadow-xl hover:scale-105 active:scale-95 transition-all cursor-pointer shrink-0"
-              aria-label={(isPlaying || isBuffering) ? "Jeda lagu" : "Putar lagu"}
-            >
-              {(isPlaying || isBuffering) ? (
-                <Pause size={24} className="fill-black text-black" strokeWidth={0} />
-              ) : (
-                <Play size={24} className="fill-black text-black ml-1" strokeWidth={0} />
-              )}
-            </button>
-
-            <button
-              onClick={next}
-              className="p-2 rounded-full text-white/70 hover:text-white active:scale-90 transition-transform cursor-pointer"
-              aria-label="Lagu berikutnya"
-            >
-              <SkipForward size={22} strokeWidth={2} />
-            </button>
+            {lyrics?.source && (
+              <span className="text-[10px] text-white/40 tracking-tight font-medium select-none truncate max-w-[160px]">
+                {lyrics.source}
+              </span>
+            )}
           </div>
 
-          <button
-            onClick={() => setRepeatMode(nextRepeatMode(repeatMode))}
-            className={`p-2 rounded-full transition-colors active:scale-90 cursor-pointer ${
-              repeatMode !== "off" ? "text-accent" : "text-white/40 hover:text-white"
-            }`}
-            aria-label="Ulangi lagu"
-          >
-            {repeatMode === "track" ? <Repeat1 size={18} /> : <Repeat size={18} />}
-          </button>
+          <div className="w-full mb-2">
+            <SeekBar spotifyStyle showRemaining />
+          </div>
+
+          <div className="flex items-center justify-between px-1">
+            <button
+              type="button"
+              onClick={toggleShuffle}
+              className={`p-2 rounded-full transition-colors active:scale-90 cursor-pointer ${
+                shuffle ? "text-[#42b4ec]" : "text-white/40 hover:text-white"
+              }`}
+              aria-label="Acak antrean"
+            >
+              <Shuffle size={18} />
+            </button>
+
+            <div className="flex items-center gap-6">
+              <button
+                type="button"
+                onClick={previous}
+                className="p-2 rounded-full text-white/75 hover:text-white active:scale-90 transition-transform cursor-pointer"
+                aria-label="Lagu sebelumnya"
+              >
+                <SkipBack size={21} fill="currentColor" strokeWidth={1.8} />
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePlayPause}
+                className="w-12 h-12 rounded-full bg-[#f4f2ee] text-[#101012] flex items-center justify-center shadow-lg active:scale-90 transition-transform cursor-pointer shrink-0"
+                aria-label={(isPlaying || isBuffering) ? "Jeda lagu" : "Putar lagu"}
+              >
+                {(isPlaying || isBuffering) ? (
+                  <Pause size={21} className="fill-[#101012]" strokeWidth={0} />
+                ) : (
+                  <Play size={21} className="fill-[#101012] ml-0.5" strokeWidth={0} />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={next}
+                className="p-2 rounded-full text-white/75 hover:text-white active:scale-90 transition-transform cursor-pointer"
+                aria-label="Lagu berikutnya"
+              >
+                <SkipForward size={21} fill="currentColor" strokeWidth={1.8} />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setRepeatMode(nextRepeatMode(repeatMode))}
+              className={`p-2 rounded-full transition-colors active:scale-90 cursor-pointer ${
+                repeatMode !== "off" ? "text-[#42b4ec]" : "text-white/40 hover:text-white"
+              }`}
+              aria-label="Ulangi lagu"
+            >
+              {repeatMode === "track" ? <Repeat1 size={18} /> : <Repeat size={18} />}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

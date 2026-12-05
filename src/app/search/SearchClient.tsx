@@ -1,15 +1,36 @@
 "use client";
 
-import { useRef, useState, useEffect, useCallback } from "react";
+import { useRef, useState, useEffect, useCallback, useMemo } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { Search, X, Loader2, Clock, Trash2, Play, Mic2, Disc } from "lucide-react";
+import {
+  Search,
+  X,
+  Loader2,
+  Clock,
+  Trash2,
+  Play,
+  Mic2,
+  Disc,
+  AudioLines,
+  Link2,
+  ListPlus,
+  Check,
+  RotateCw,
+  AlertCircle,
+} from "lucide-react";
 import { useSearch } from "@/features/search/useSearch";
 import { TrackRow } from "@/components/track/TrackRow";
 import { ArtistCard } from "@/components/artist/ArtistCard";
 import { AlbumCard } from "@/components/album/AlbumCard";
+import { SongRecognizerModal } from "@/components/recognize/SongRecognizerModal";
 import { playTrackDirectly } from "@/player/audio-engine";
 import { usePlayerStore } from "@/stores/player-store";
+import { recordTrackAffinity } from "@/services/taste-profile";
+import {
+  extractRecognizableSocialUrl,
+  getSocialPlatformLabel,
+} from "@/services/social-url";
 import type { Track, Artist, Album } from "@/types/music";
 
 const LEGACY_SEARCH_HISTORY_KEY = "cloudbeats_search_history";
@@ -45,15 +66,92 @@ function isValidHistoryItem(raw: unknown): raw is SearchHistoryItem {
   return false;
 }
 
+interface LinkRecognitionState {
+  status: "idle" | "loading" | "matched" | "no_match" | "error";
+  platform: string;
+  source?: "shazam" | "metadata" | null;
+  recognized?: {
+    title: string;
+    artist: string;
+    album?: string;
+    artworkUrl?: string;
+  } | null;
+  track?: Track | null;
+  alternatives?: Track[];
+  error?: string | null;
+}
+
 export function SearchClient() {
   const { query, setQuery, results, loading, error } = useSearch();
-  const { currentTrack, isPlaying } = usePlayerStore();
+  const { currentTrack, isPlaying, playNext, showQueueToast } = usePlayerStore();
   const inputRef = useRef<HTMLInputElement>(null);
   const [history, setHistory] = useState<SearchHistoryItem[]>([]);
+  const [showRecognizer, setShowRecognizer] = useState(false);
+  const [linkResult, setLinkResult] = useState<LinkRecognitionState>({
+    status: "idle",
+    platform: "tiktok",
+  });
+  const [linkRetryNonce, setLinkRetryNonce] = useState(0);
+  const [justQueuedLink, setJustQueuedLink] = useState(false);
+
+  const detectedSocial = useMemo(() => extractRecognizableSocialUrl(query), [query]);
+
+  useEffect(() => {
+    if (!detectedSocial) {
+      setLinkResult({ status: "idle", platform: "tiktok" });
+      return;
+    }
+
+    const controller = new AbortController();
+    setLinkResult({ status: "loading", platform: detectedSocial.platform });
+    setJustQueuedLink(false);
+
+    fetch("/api/recognize-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: detectedSocial.url }),
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || "Gagal mendeteksi lagu dari link tersebut.");
+        }
+        if (controller.signal.aborted) return;
+
+        if (data.matched && data.recognized) {
+          setLinkResult({
+            status: "matched",
+            platform: data.platform || detectedSocial.platform,
+            source: data.source || null,
+            recognized: data.recognized,
+            track: data.track || null,
+            alternatives: Array.isArray(data.alternatives) ? data.alternatives : [],
+          });
+        } else {
+          setLinkResult({
+            status: "no_match",
+            platform: data.platform || detectedSocial.platform,
+          });
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setLinkResult({
+          status: "error",
+          platform: detectedSocial.platform,
+          error:
+            err instanceof Error && err.message
+              ? err.message
+              : "Gagal memproses link. Pastikan videonya publik lalu coba lagi.",
+        });
+      });
+
+    return () => controller.abort();
+  }, [detectedSocial?.url, detectedSocial?.platform, linkRetryNonce]);
 
   useEffect(() => {
     try {
-      // Remove legacy keyword-only history so partial typed words do not linger
       localStorage.removeItem(LEGACY_SEARCH_HISTORY_KEY);
       const stored = localStorage.getItem(SEARCH_HISTORY_KEY);
       if (stored) {
@@ -80,6 +178,7 @@ export function SearchClient() {
   const handleSelectTrack = useCallback(
     (track: Track) => {
       saveItemToHistory({ type: "track", track });
+      recordTrackAffinity(track, 2.5);
     },
     [saveItemToHistory]
   );
@@ -121,60 +220,287 @@ export function SearchClient() {
   const hasTracks = Boolean(results.tracks && results.tracks.length > 0);
   const hasAlbums = Boolean(results.albums && results.albums.length > 0);
   const hasResults = hasTracks || hasArtists || hasAlbums;
-  const isEmpty = query.trim().length > 0 && !loading && !hasResults && !error;
+  const isEmpty = !detectedSocial && query.trim().length > 0 && !loading && !hasResults && !error;
 
   const isArtistDirectMatch = Boolean(results.isArtistMatch && hasArtists);
 
   return (
-    <div className="w-full max-w-2xl mx-auto px-4 pt-[max(1rem,env(safe-area-inset-top))] md:pt-6 pb-2 overflow-x-hidden">
-      <h1
-        className="text-2xl font-semibold tracking-tight mb-4"
-        style={{ color: "var(--color-text-primary)" }}
-      >
-        Pencarian
-      </h1>
-
-      {/* Search input */}
-      <div
-        className="relative flex items-center rounded-xl border mb-6"
-        style={{
-          backgroundColor: "var(--color-elevated)",
-          borderColor: "var(--color-border)",
-        }}
-      >
-        <Search
-          size={18}
-          className="absolute left-3 shrink-0"
-          style={{ color: "var(--color-text-muted)" }}
-          aria-hidden="true"
-        />
-        <input
-          ref={inputRef}
-          type="search"
-          placeholder="Cari lagu, artis, lirik..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="w-full py-3 pl-10 pr-10 bg-transparent text-sm outline-none"
+    <div className="w-full max-w-2xl md:max-w-6xl mx-auto px-4 md:px-8 pt-[max(1rem,env(safe-area-inset-top))] md:pt-7 pb-4 overflow-x-hidden">
+      <div className="mb-5 md:mb-6">
+        <h1
+          className="text-2xl md:text-3xl font-bold tracking-tight"
           style={{ color: "var(--color-text-primary)" }}
-          aria-label="Cari musik"
-          autoComplete="off"
-          autoCorrect="off"
-          spellCheck={false}
-          maxLength={200}
-        />
-        {query && (
-          <button
-            onClick={() => { setQuery(""); inputRef.current?.focus(); }}
-            className="absolute right-3 touch-target rounded-lg transition-fast"
-            style={{ color: "var(--color-text-muted)" }}
-            aria-label="Hapus pencarian"
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
-        )}
+        >
+          Pencarian
+        </h1>
+        <p className="hidden md:block text-sm mt-1" style={{ color: "var(--color-text-muted)" }}>
+          Temukan lagu, artis, lirik, atau tempel link TikTok / IG Reels untuk mendeteksi lagunya
+        </p>
       </div>
 
-      {/* Loading */}
+      <div className="flex items-center gap-2.5 mb-6 md:mb-8 md:max-w-2xl">
+        <div
+          className="relative flex-1 flex items-center rounded-xl md:rounded-2xl border focus-within:border-sky-400/55 focus-within:ring-2 focus-within:ring-sky-400/15 transition-all"
+          style={{
+            backgroundColor: "var(--color-elevated)",
+            borderColor: "var(--color-border)",
+          }}
+        >
+          <Search
+            size={18}
+            className="absolute left-3.5 shrink-0 text-sky-400/80"
+            aria-hidden="true"
+          />
+          <input
+            ref={inputRef}
+            type="search"
+            placeholder="Cari lagu, artis, atau tempel link TikTok..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="w-full py-3 md:py-3.5 pl-10 md:pl-11 pr-10 bg-transparent text-sm md:text-[15px] outline-none"
+            style={{ color: "var(--color-text-primary)" }}
+            aria-label="Cari musik atau tempel link TikTok"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={500}
+          />
+          {query && (
+            <button
+              onClick={() => { setQuery(""); inputRef.current?.focus(); }}
+              className="absolute right-3 touch-target rounded-lg transition-fast"
+              style={{ color: "var(--color-text-muted)" }}
+              aria-label="Hapus pencarian"
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowRecognizer(true)}
+          className="shrink-0 flex items-center gap-2 px-3.5 md:px-4 py-3 md:py-3.5 rounded-xl md:rounded-2xl bg-[#1b1b1e] hover:bg-[#232327] border border-white/[0.09] text-[#f4f2ee] text-xs md:text-sm font-semibold transition-colors active:scale-95 cursor-pointer touch-manipulation"
+          aria-label="Deteksi lagu yang sedang diputar di sekitarmu"
+          title="Deteksi Lagu (ala Shazam)"
+        >
+          <AudioLines size={18} className="text-[#42b4ec] shrink-0" aria-hidden="true" />
+          <span className="hidden sm:inline">Deteksi Lagu</span>
+        </button>
+      </div>
+
+      <SongRecognizerModal
+        open={showRecognizer}
+        onClose={() => setShowRecognizer(false)}
+      />
+
+      {detectedSocial && (
+        <section
+          aria-live="polite"
+          className="mb-8 animate-in fade-in duration-200"
+        >
+          {linkResult.status === "loading" && (
+            <div className="rounded-2xl border border-white/[0.09] bg-[#18181b] p-6 flex flex-col sm:flex-row items-center gap-4">
+              <div className="w-14 h-14 rounded-2xl bg-white/[0.06] border border-white/[0.08] flex items-center justify-center shrink-0 relative">
+                <Loader2 size={24} className="animate-spin text-[#42b4ec]" />
+              </div>
+              <div className="text-center sm:text-left min-w-0 flex-1">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.07] border border-white/[0.09] text-[#d6d3ce] text-[11px] font-semibold mb-1.5">
+                  <Link2 size={12} className="text-[#42b4ec]" />
+                  <span>Link {getSocialPlatformLabel(linkResult.platform)} Terdeteksi</span>
+                </div>
+                <p className="text-sm md:text-base font-semibold text-[#f4f2ee]">
+                  Mendeteksi lagu dari {getSocialPlatformLabel(linkResult.platform)}...
+                </p>
+                <p className="text-xs text-[#a6a39e] mt-0.5">
+                  Mengekstrak audio dan mencocokkan sidik suara lagu aslinya
+                </p>
+              </div>
+            </div>
+          )}
+
+          {linkResult.status === "matched" && linkResult.recognized && (
+            <div className="space-y-5">
+              <div className="relative overflow-hidden rounded-2xl md:rounded-3xl border border-white/[0.09] bg-[#18181b] p-5 md:p-6 shadow-xl shadow-black/40">
+                {(linkResult.track?.artworkUrl || linkResult.recognized.artworkUrl) && (
+                  <div className="absolute -top-16 -right-16 w-56 h-56 rounded-full overflow-hidden opacity-20 blur-3xl pointer-events-none" aria-hidden="true">
+                    <Image
+                      src={linkResult.track?.artworkUrl || linkResult.recognized.artworkUrl || ""}
+                      alt=""
+                      width={224}
+                      height={224}
+                      className="w-full h-full object-cover"
+                      unoptimized
+                      referrerPolicy="no-referrer"
+                    />
+                  </div>
+                )}
+
+                <div className="relative z-10 flex flex-col sm:flex-row items-center sm:items-end gap-5">
+                  <div className="w-36 h-36 sm:w-40 sm:h-40 rounded-2xl overflow-hidden shadow-2xl border border-white/15 ring-1 ring-sky-400/20 bg-white/5 shrink-0">
+                    {linkResult.track?.artworkUrl || linkResult.recognized.artworkUrl ? (
+                      <Image
+                        src={linkResult.track?.artworkUrl || linkResult.recognized.artworkUrl || ""}
+                        alt={linkResult.recognized.title}
+                        width={160}
+                        height={160}
+                        className="w-full h-full object-cover"
+                        unoptimized
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-white/25">
+                        <Disc size={44} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0 text-center sm:text-left w-full">
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-2">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-300 text-[11px] font-semibold">
+                        <Check size={12} strokeWidth={2.8} />
+                        <span>Lagu dari {getSocialPlatformLabel(linkResult.platform)}</span>
+                      </span>
+                      {linkResult.source === "shazam" && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-white/65 text-[10px] font-medium">
+                          <AudioLines size={11} className="text-sky-400" />
+                          <span>Sidik Suara Cocok</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white line-clamp-2">
+                      {linkResult.recognized.title}
+                    </h2>
+                    <p className="text-sm sm:text-base font-medium text-sky-300/90 mt-1 truncate">
+                      {linkResult.recognized.artist}
+                    </p>
+                    {linkResult.recognized.album && (
+                      <p className="text-xs text-white/45 mt-0.5 truncate">
+                        {linkResult.recognized.album}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 mt-5">
+                      {linkResult.track ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const tr = linkResult.track!;
+                              handleSelectTrack(tr);
+                              playTrackDirectly(tr, { useSmartQueue: true });
+                              showQueueToast("Memutar lagu terdeteksi", tr.title);
+                            }}
+                            className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-sky-400 hover:bg-sky-300 text-black font-semibold text-xs md:text-sm shadow-lg shadow-sky-500/25 active:scale-95 transition-all cursor-pointer"
+                          >
+                            <Play size={15} className="fill-black" />
+                            <span>Putar Sekarang</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const tr = linkResult.track!;
+                              recordTrackAffinity(tr, 2.5);
+                              if (!currentTrack) {
+                                playTrackDirectly(tr, { useSmartQueue: true });
+                                showQueueToast("Lagu mulai diputar", tr.title);
+                              } else {
+                                playNext(tr);
+                                showQueueToast("Ditambahkan ke antrean berikutnya", tr.title);
+                              }
+                              setJustQueuedLink(true);
+                              setTimeout(() => setJustQueuedLink(false), 2000);
+                            }}
+                            className={`flex items-center gap-1.5 px-4 py-2.5 rounded-full border text-xs font-semibold active:scale-95 transition-all cursor-pointer ${
+                              justQueuedLink
+                                ? "bg-sky-500/20 border-sky-400/40 text-sky-300"
+                                : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-white"
+                            }`}
+                          >
+                            {justQueuedLink ? <Check size={14} /> : <ListPlus size={15} />}
+                            <span>{justQueuedLink ? "Masuk Antrean" : "Tambah Antrean"}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQuery(`${linkResult.recognized!.title} ${linkResult.recognized!.artist}`.trim())
+                          }
+                          className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-sky-400 hover:bg-sky-300 text-black font-semibold text-xs md:text-sm shadow-lg shadow-sky-500/25 active:scale-95 transition-all cursor-pointer"
+                        >
+                          <Search size={15} />
+                          <span>Cari Judul Ini</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {linkResult.alternatives && linkResult.alternatives.length > 0 && (
+                <div>
+                  <h3 className="text-xs uppercase tracking-wider font-semibold text-white/45 mb-2.5 px-1">
+                    Hasil Terkait di Katalog
+                  </h3>
+                  <div className="space-y-0.5 md:rounded-2xl md:border md:border-white/[0.06] md:bg-white/[0.02] md:p-2.5">
+                    {linkResult.alternatives.map((alt, idx) => (
+                      <TrackRow
+                        key={`link-alt-${alt.id}-${idx}`}
+                        track={alt}
+                        index={idx}
+                        useSmartQueue
+                        onSelect={handleSelectTrack}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {(linkResult.status === "no_match" || linkResult.status === "error") && (
+            <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-center max-w-xl">
+              <div className="w-12 h-12 rounded-full bg-white/[0.06] border border-white/10 flex items-center justify-center text-sky-400/80 mx-auto mb-3">
+                {linkResult.status === "error" ? <AlertCircle size={22} /> : <Link2 size={22} />}
+              </div>
+              <p className="text-sm font-semibold text-white">
+                {linkResult.status === "error"
+                  ? "Gagal Memproses Link"
+                  : "Lagu dari Video Belum Dikenali"}
+              </p>
+              <p className="text-xs text-white/55 mt-1.5 max-w-sm mx-auto">
+                {linkResult.status === "error"
+                  ? linkResult.error
+                  : "Audio pada video ini mungkin suara percakapan, remix pribadi, atau terlalu singkat."}
+              </p>
+              <div className="flex items-center justify-center gap-2.5 mt-4">
+                <button
+                  type="button"
+                  onClick={() => setLinkRetryNonce((n) => n + 1)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-sky-400 hover:bg-sky-300 text-black text-xs font-semibold transition-all cursor-pointer active:scale-95"
+                >
+                  <RotateCw size={13} />
+                  <span>Coba Lagi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    inputRef.current?.focus();
+                  }}
+                  className="px-4 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-white/80 text-xs font-medium transition-all cursor-pointer"
+                >
+                  Hapus Link
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {loading && (
         <div className="flex justify-center py-12" aria-live="polite" aria-label="Mencari...">
           <Loader2
@@ -185,7 +511,6 @@ export function SearchClient() {
         </div>
       )}
 
-      {/* Error */}
       {error && !loading && (
         <div
           className="text-center py-12 text-sm"
@@ -196,7 +521,6 @@ export function SearchClient() {
         </div>
       )}
 
-      {/* Empty state */}
       {isEmpty && (
         <div
           className="text-center py-12 text-sm"
@@ -207,51 +531,49 @@ export function SearchClient() {
         </div>
       )}
 
-      {/* Results */}
       {!loading && hasResults && (
-        <div aria-live="polite">
-          {/* Skenario A: Jika mencari nama artis -> Folder/Profil artis ada di PALING DEPAN */}
-          {isArtistDirectMatch && hasArtists && (
-            <section aria-labelledby="featured-artist-heading" className="mb-6">
-              <h2
-                id="featured-artist-heading"
-                className="text-xs uppercase tracking-wider font-semibold mb-2.5 px-1 text-white/40"
-              >
-                Profil Artis
-              </h2>
-              <ArtistCard artist={results.artists[0]} featured onSelect={handleSelectArtist} />
-            </section>
-          )}
-
-          {/* Skenario B & Fallback: Daftar Lagu */}
-          {hasTracks && (
-            <section aria-labelledby="tracks-heading" className="mb-6">
-              <div className="flex items-center justify-between mb-2 px-1">
+        <div aria-live="polite" className="space-y-6 md:space-y-8">
+          <div className={isArtistDirectMatch && hasArtists && hasTracks ? "lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start space-y-6 lg:space-y-0" : "space-y-6"}>
+            {isArtistDirectMatch && hasArtists && (
+              <section aria-labelledby="featured-artist-heading" className={hasTracks ? "lg:col-span-5" : ""}>
                 <h2
-                  id="tracks-heading"
-                  className="text-xs uppercase tracking-wider font-semibold text-white/40"
+                  id="featured-artist-heading"
+                  className="text-xs uppercase tracking-wider font-semibold mb-2.5 px-1 text-white/45"
                 >
-                  Lagu
+                  Profil Artis
                 </h2>
-                <span className="text-xs text-white/40 font-mono">
-                  {results.tracks.length} lagu
-                </span>
-              </div>
-              <div className="space-y-0.5">
-                {results.tracks.map((track, i) => (
-                  <TrackRow
-                    key={`${track.id}-${i}`}
-                    track={track}
-                    index={i}
-                    useSmartQueue
-                    onSelect={handleSelectTrack}
-                  />
-                ))}
-              </div>
-            </section>
-          )}
+                <ArtistCard artist={results.artists[0]} featured onSelect={handleSelectArtist} />
+              </section>
+            )}
 
-          {/* Artis Terkait (Jika mencari lirik/judul lagu, ditaruh di bawah lagu, BUKAN di paling depan) */}
+            {hasTracks && (
+              <section aria-labelledby="tracks-heading" className={isArtistDirectMatch && hasArtists ? "lg:col-span-7" : ""}>
+                <div className="flex items-center justify-between mb-2.5 px-1">
+                  <h2
+                    id="tracks-heading"
+                    className="text-xs uppercase tracking-wider font-semibold text-white/45"
+                  >
+                    Lagu
+                  </h2>
+                  <span className="text-xs text-white/40 font-mono">
+                    {results.tracks.length} lagu
+                  </span>
+                </div>
+                <div className="space-y-0.5 md:rounded-2xl md:border md:border-white/[0.06] md:bg-white/[0.02] md:p-2.5">
+                  {results.tracks.map((track, i) => (
+                    <TrackRow
+                      key={`${track.id}-${i}`}
+                      track={track}
+                      index={i}
+                      useSmartQueue
+                      onSelect={handleSelectTrack}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+
           {!isArtistDirectMatch && hasArtists && (
             <section aria-labelledby="related-artists-heading" className="mb-6">
               <div className="flex items-center justify-between mb-3 px-1">
@@ -274,7 +596,6 @@ export function SearchClient() {
             </section>
           )}
 
-          {/* Album (Sebagai koleksi pelengkap di bagian bawah) */}
           {hasAlbums && results.albums && (
             <section aria-labelledby="albums-heading" className="mb-6">
               <div className="flex items-center justify-between mb-3 px-1">
@@ -302,7 +623,6 @@ export function SearchClient() {
         </div>
       )}
 
-      {/* Search History section (selected songs, artists, albums) */}
       {!query && history.length > 0 && (
         <section aria-labelledby="search-history-heading" className="py-2">
           <div className="flex items-center justify-between mb-3 px-1">
@@ -325,7 +645,7 @@ export function SearchClient() {
             </button>
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1 md:grid md:grid-cols-2 md:gap-2.5 md:space-y-0">
             {history.map((item) => {
               const key = getHistoryItemKey(item);
 
@@ -515,7 +835,6 @@ export function SearchClient() {
         </section>
       )}
 
-      {/* Default state — no query & no history */}
       {!query && history.length === 0 && (
         <div
           className="text-center py-16 text-sm"

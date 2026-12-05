@@ -9,8 +9,8 @@ const DURATION_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_URL_TTL_MS = 15 * 60 * 1000;
 const EXPIRY_MARGIN_MS = 60 * 1000;
 const FAILURE_COOLDOWN_MS = 15000;
-const CHUNK_BYTES = 1024 * 1024; // 1MB chunks bypass YouTube single-stream pacing
-const MAX_BLOB_BYTES = 25 * 1024 * 1024; // Cap per-track RAM usage (skip blob for long mixes)
+const CHUNK_BYTES = 1024 * 1024;
+const MAX_BLOB_BYTES = 25 * 1024 * 1024;
 const MAX_CHUNKS = 64;
 const RESOLVE_AND_DOWNLOAD_TIMEOUT_MS = 60000;
 
@@ -47,7 +47,6 @@ function revokeBlob(id: string) {
   try {
     URL.revokeObjectURL(entry.blobUrl);
   } catch {
-    // Ignore revocation errors in non-browser environments
   }
 }
 
@@ -269,13 +268,10 @@ async function downloadAudioBlob(
       }
       return await readStreamedBlob(response, contentType, track.id, controller);
     } catch {
-      // Non-fatal for third-party providers with strict CORS policies; direct URL remains usable
       return null;
     }
   }
 
-  // Direct cross-origin chunked Range download from resolver (0 bytes through Vercel).
-  // 1MB Range chunks bypass YouTube single-stream throttling.
   const firstRes = await fetch(resolvedUrl, {
     headers: { Range: `bytes=0-${CHUNK_BYTES - 1}` },
     signal: controller.signal,
@@ -386,7 +382,6 @@ async function prepare(track: Track, preparation: PendingPreparation): Promise<b
       return true;
     }
 
-    // Skipped blob (e.g. > 25MB or third-party CORS); resolved URL is still warm
     if (retainedBlobIds.has(track.id)) {
       blobSkipped.add(track.id);
     }

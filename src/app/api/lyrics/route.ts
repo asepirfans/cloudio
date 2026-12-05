@@ -56,7 +56,6 @@ function isMetadataTag(inner: string): boolean {
 
 function cleanTrackTitle(raw: string): string {
   if (!raw) return "";
-  // Collapse whitespace first so all subsequent checks operate in linear O(n) time
   const collapsed = raw.slice(0, MAX_TITLE_CHARS).replace(/\s+/g, " ").trim();
   const withoutTags = collapsed.replace(/\[([^[\]]*)\]|\(([^()]*)\)/g, (full, sq, paren) => {
     const inner = typeof sq === "string" ? sq : paren;
@@ -106,7 +105,6 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ lyrics: null });
   }
 
-  // Extract and validate YouTube videoId (11-char URL-safe base64)
   let candidateVideoId = rawVideoId.trim();
   if (!candidateVideoId && trackId) {
     if (trackId.startsWith("ytm:")) {
@@ -132,7 +130,6 @@ export async function GET(req: NextRequest) {
     "Cache-Control": "public, s-maxage=60, stale-while-revalidate=120",
   };
 
-  // 1. Tier 1: LRCLIB exact get (provides synced lyrics)
   if (!req.signal?.aborted && cleanTitle) {
     try {
       const params = new URLSearchParams({ artist_name: cleanArtist, track_name: cleanTitle });
@@ -165,7 +162,6 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // 2. Tier 2: LRCLIB search fallback (fuzzy search for synced lyrics)
   if (!req.signal?.aborted) {
     try {
       const searchQueries = Array.from(
@@ -182,10 +178,8 @@ export async function GET(req: NextRequest) {
         });
 
         if (res.ok) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const list: any[] = await res.json();
           if (Array.isArray(list) && list.length > 0) {
-            // Prioritize result with synced lyrics and close duration if possible
             const best =
               list.find((item) => {
                 if (typeof item?.syncedLyrics !== "string" || !item.syncedLyrics.trim()) return false;
@@ -217,11 +211,9 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // 3. Tier 3: YouTube Music Native Lyrics (Musixmatch / Official)
   if (videoId && !req.signal?.aborted) {
     try {
       const yt = await getYtClient();
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const yLyrics: any = await yt.music.getLyrics(videoId).catch(() => null);
       if (yLyrics) {
         const plainText = yLyrics.description?.toString();
@@ -240,14 +232,12 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // 4. Tier 4: Search YouTube Music for track if videoId was missing
   if (!videoId && !req.signal?.aborted && (cleanTitle || cleanArtist)) {
     try {
       const yt = await getYtClient();
       const searchRes = await yt.music.search(`${cleanTitle} ${cleanArtist}`.trim(), { type: "song" });
       const foundSong = searchRes.songs?.contents?.[0];
       if (foundSong?.id && !req.signal?.aborted) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const yLyrics: any = await yt.music.getLyrics(foundSong.id).catch(() => null);
         if (yLyrics) {
           const plainText = yLyrics.description?.toString();
@@ -267,6 +257,5 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // No lyrics found on any tier
   return NextResponse.json({ lyrics: null }, { headers: missHeaders });
 }

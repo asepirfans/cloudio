@@ -9,8 +9,8 @@ import {
 } from "./mediaSession";
 import { audioLogger } from "./logger";
 import { getSyncOfflineTrackUrl } from "@/services/offline-storage";
+import { recordTrackPlay, recordTrackComplete, recordTrackSkip } from "@/services/taste-profile";
 
-// Python allows 35s to open a stream. Give it time to return before retrying.
 const STREAM_WAIT_MS = 40000;
 const STALLED_WAIT_MS = 12000;
 const REMOTE_PROGRESS_WAIT_MS = 5000;
@@ -37,8 +37,6 @@ function encodeBase64(bytes: Uint8Array): string {
   return out;
 }
 
-// Generate a genuine 1-second silent 8kHz 8-bit mono PCM WAV so iOS AVFoundation
-// actually maintains an active audio session while looping during autoplay replenish.
 function createSilentWavDataUrl(durationSec = 1): string {
   const sampleRate = 8000;
   const numSamples = Math.max(1, Math.round(sampleRate * durationSec));
@@ -51,16 +49,16 @@ function createSilentWavDataUrl(durationSec = 1): string {
   view.setUint32(4, 36 + numSamples, true);
   writeAscii(8, "WAVE");
   writeAscii(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // Mono
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate, true); // Byte rate (sampleRate * 1 * 1)
-  view.setUint16(32, 1, true); // Block align
-  view.setUint16(34, 8, true); // 8 bits per sample
+  view.setUint32(28, sampleRate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
   writeAscii(36, "data");
   view.setUint32(40, numSamples, true);
-  buf.fill(0x80, 44); // Unsigned 8-bit PCM midpoint = silence
+  buf.fill(0x80, 44);
   return `data:audio/wav;base64,${encodeBase64(buf)}`;
 }
 
@@ -79,16 +77,12 @@ export interface AudioManagerStoreSync {
 export class AudioManager {
   private static instance: AudioManager | null = null;
 
-  // Single persistent HTML5 Audio element
   private audio!: HTMLAudioElement;
 
-  // Dedicated queue manager
   private queue: QueueManager;
 
-  // Active track
   private currentTrack: Track | null = null;
 
-  // State guards
   private isTransitioning: boolean = false;
   private playbackGeneration = 0;
   private resolvedDuration: number | null = null;
@@ -96,6 +90,7 @@ export class AudioManager {
   private endTimer: ReturnType<typeof setTimeout> | null = null;
   private completedGeneration = -1;
   private hasStartedCurrentTrack = false;
+  private hasRecordedListen = false;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private remoteProgressTimer: ReturnType<typeof setTimeout> | null = null;
   private recoveryAttempts = 0;
@@ -116,7 +111,6 @@ export class AudioManager {
   private hasTriggeredNextBlob = false;
   private isAwaitingReplenishAdvance = false;
 
-  // Store sync hook
   private storeSync: AudioManagerStoreSync | null = null;
 
   private constructor() {
@@ -136,10 +130,6 @@ export class AudioManager {
     if (window.__cloudbeats_audio__) {
       this.audio = window.__cloudbeats_audio__;
     } else {
-      // On HTTPS (production / iOS PWA), HTMLAudioElement + navigator.audioSession="playback"
-      // provides reliable lockscreen auto-advance without HTMLVideoElement's stricter
-      // background visibility/suspension rules. Use <video playsinline> only on insecure
-      // HTTP LAN origins where <audio> respects the hardware Silent Switch.
       const isInsecureHttp = window.location?.protocol === "http:";
       if (isInsecureHttp && typeof document !== "undefined" && typeof document.createElement === "function") {
         const el = document.createElement("video");
@@ -163,11 +153,10 @@ export class AudioManager {
       window.__cloudbeats_audio__ = this.audio;
     }
 
-    // Safari supports an explicit playback category for background media.
     try {
       const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
       if (session) session.type = "playback";
-    } catch { /* Optional API. The audio element remains the playback owner. */ }
+    } catch {  }
 
     this.attachToDOM();
     this.bindAudioEvents();
@@ -200,11 +189,6 @@ export class AudioManager {
     }
   }
 
-  /**
-   * Attaches the audio element to the DOM body.
-   * Keeps a single media element attached across page navigation.
-   * Background scheduling remains controlled by the browser.
-   */
   private attachToDOM() {
     if (typeof document !== "undefined" && document.body && !document.body.contains(this.audio)) {
       this.audio.style.display = "none";
@@ -213,11 +197,8 @@ export class AudioManager {
     }
   }
 
-  // ─── Event Binding ────────────────────────────────────────────────────────
-
   private bindAudioEvents() {
     this.audio.addEventListener("play", () => {
-      // play means a request was accepted, not that audio is flowing yet.
       this.rebindMediaSessionActions();
     });
 
@@ -237,7 +218,6 @@ export class AudioManager {
     });
 
     this.audio.addEventListener("pause", () => {
-      // Source selection may emit pause while the next track is loading.
       if (this.isTransitioning) return;
 
       if (this.shouldBePlaying) {
@@ -245,7 +225,6 @@ export class AudioManager {
           this.handleTrackEnded();
           return;
         }
-        // Ignore transient pause emitted asynchronously when swapping src before playback begins.
         if (!this.hasStartedCurrentTrack && this.audio.readyState < 2) return;
         this.trace("media.unexpected-pause");
         this.scheduleRecovery();
@@ -261,7 +240,6 @@ export class AudioManager {
     this.audio.addEventListener("timeupdate", () => {
       if (this.isTransitioning || !this.currentTrack || (this.audio.src && this.audio.src.startsWith("data:audio"))) return;
       if (this.checkTrackBoundary("timeupdate")) return;
-      // Guard: don't overwrite position if we are applying a resume seek
       if (this.pendingSeekTime !== null) {
         if (
           Math.abs(this.audio.currentTime - this.pendingSeekTime) <= 1.5 ||
@@ -281,14 +259,23 @@ export class AudioManager {
         if (curTime >= 2) this.consecutiveFailures = 0;
       }
       this.lastProgressTime = curTime;
-      // Refresh stale warm metadata during long tracks, without fetching every tick.
       if (this.shouldBePlaying && Date.now() - this.lastPrewarmTime > 15000) {
         this.lastPrewarmTime = Date.now();
         this.prepareNextTrack();
       }
 
-      // Download the next track's full Blob once the user is actively listening
-      // or approaching the end of the track so lock-screen switch is instantaneous (0ms).
+      if (
+        !this.hasRecordedListen &&
+        this.hasStartedCurrentTrack &&
+        this.shouldBePlaying &&
+        !this.audio.paused &&
+        curTime >= 25 &&
+        this.currentTrack
+      ) {
+        this.hasRecordedListen = true;
+        recordTrackPlay(this.currentTrack);
+      }
+
       if (this.shouldBePlaying && !this.hasTriggeredNextBlob && this.shouldPreloadNextBlob()) {
         this.hasTriggeredNextBlob = true;
         this.prepareNextTrack(true);
@@ -297,7 +284,6 @@ export class AudioManager {
       this.syncStore({ currentTime: curTime });
       this.saveResumeState(false);
 
-      // Smooth 1-second lock-screen progress updates
       if (Math.floor(curTime) !== this.lastSyncedSecond) {
         this.lastSyncedSecond = Math.floor(curTime);
         setMediaSessionPosition(curTime, effectiveDuration, this.audio.playbackRate || 1);
@@ -308,7 +294,6 @@ export class AudioManager {
       this.trace("media.durationchange");
       this.scheduleEndCheck();
       const trackDur = this.resolvedDuration || this.currentTrack?.duration;
-      // Preserve verified duration from metadata to protect against iOS AAC bitrate misestimation
       if (trackDur && trackDur > 0) {
         this.syncStore({ duration: trackDur });
         setMediaSessionPosition(this.audio.currentTime, trackDur);
@@ -332,7 +317,7 @@ export class AudioManager {
 
     this.audio.addEventListener("loadedmetadata", () => {
       if (this.pendingSeekTime !== null) {
-        try { this.audio.currentTime = this.pendingSeekTime; } catch { /* Retry on the next ready event. */ }
+        try { this.audio.currentTime = this.pendingSeekTime; } catch {  }
       }
       this.trace("media.metadata");
     });
@@ -352,7 +337,6 @@ export class AudioManager {
 
     this.audio.addEventListener("ended", () => {
       this.trace("media.ended-event");
-      // A queued event from the previous source must not advance the new one.
       if (this.audio.ended) this.handleTrackEnded();
     });
     this.audio.addEventListener("seeking", () => {
@@ -373,7 +357,6 @@ export class AudioManager {
       }
       const code = this.audio.error?.code;
 
-      // Ignore aborted requests (code 1 = MEDIA_ERR_ABORTED) — occurs normally when switching tracks or backgrounding
       if (!code || code === 1) {
         return;
       }
@@ -392,8 +375,6 @@ export class AudioManager {
       if (document.visibilityState === "hidden") {
         audioLogger.log("visibility = hidden");
         this.saveResumeState(true);
-        // Screen just locked / app backgrounded: immediately cache the next track Blob
-        // while the active audio session keeps network access alive.
         if (this.shouldBePlaying && this.currentTrack) {
           this.hasTriggeredNextBlob = true;
           this.prepareNextTrack(true);
@@ -460,8 +441,6 @@ export class AudioManager {
 
   private handleRemoteNavigation(direction: "next" | "previous") {
     const now = Date.now();
-    // WebKit can release callbacks accumulated during suspension in one burst.
-    // Replacing src for every stale callback leaves the final request stuck.
     if (now - this.lastRemoteNavigationAt < REMOTE_NAVIGATION_COOLDOWN_MS) {
       this.trace("remote.navigation-suppressed", { direction });
       return;
@@ -471,8 +450,6 @@ export class AudioManager {
     if (direction === "next") this.next();
     else this.previous();
   }
-
-  // ─── Playback Controls ───────────────────────────────────────────────────
 
   public play(track?: Track) {
     this.trace("control.play");
@@ -560,6 +537,15 @@ export class AudioManager {
     if (!this.currentTrack) {
       this.restoreResumeState();
     }
+    if (
+      this.currentTrack &&
+      this.hasStartedCurrentTrack &&
+      !this.hasRecordedListen &&
+      this.audio.currentTime > 0.5 &&
+      this.audio.currentTime < 15
+    ) {
+      recordTrackSkip(this.currentTrack, this.audio.currentTime);
+    }
     this.consecutiveFailures = 0;
     this.playNext(true);
   }
@@ -574,14 +560,13 @@ export class AudioManager {
     this.playPrevious();
   }
 
-  /**
-   * Internal track completion handler.
-   * Runs natively inside the 'ended' event loop without depending on React re-render.
-   */
   private handleTrackEnded() {
     if (!this.shouldBePlaying || this.isTransitioning || this.completedGeneration === this.playbackGeneration) return;
     this.completedGeneration = this.playbackGeneration;
     this.clearEndTimer();
+    if (this.currentTrack) {
+      recordTrackComplete(this.currentTrack);
+    }
     this.trace("media.ended");
     this.clearRecoveryTimer();
     try { localStorage.removeItem(RESUME_STORAGE_KEY); } catch {}
@@ -596,9 +581,6 @@ export class AudioManager {
     this.playNext();
   }
 
-  /**
-   * Transitions to the next track using the exact same HTMLAudioElement instance.
-   */
   private playNext(skipRepeat = false) {
     this.clearEndTimer();
     this.playRequest++;
@@ -606,7 +588,6 @@ export class AudioManager {
     const nextTrack = this.queue.advance(skipRepeat);
 
     if (!nextTrack) {
-      // If queue ended and autoplay (Infinite Radio) is enabled, fetch more recommendations
       if (this.queue.isAutoplay() && this.currentTrack) {
         void this.handleAutoplayQueueReplenish();
         return;
@@ -629,7 +610,6 @@ export class AudioManager {
   }
 
   private playPrevious() {
-    // If > 3 seconds in, restart track
     if (this.audio.currentTime > 3 && !this.audio.paused && this.audio.readyState >= 3 && !this.audio.error) {
       this.audio.currentTime = 0;
       this.syncStore({ currentTime: 0 });
@@ -648,9 +628,6 @@ export class AudioManager {
     this.loadAndPlayCurrentTrack();
   }
 
-  /**
-   * Loads the current track stream and initiates playback.
-   */
   private loadAndPlayCurrentTrack(forceRefresh = false, initialSeekTime: number | null = null) {
     if (!this.currentTrack) return;
 
@@ -661,6 +638,7 @@ export class AudioManager {
     this.durationRequest?.abort();
     this.resolvedDuration = getResolvedDuration(track.id);
     this.hasStartedCurrentTrack = false;
+    this.hasRecordedListen = false;
     this.resetProgressObservation();
     ++this.playbackGeneration;
     this.playRequest++;
@@ -675,7 +653,6 @@ export class AudioManager {
     this.shouldBePlaying = true;
     this.hasTriggeredNextBlob = false;
 
-    // Publish metadata immediately, and keep mediaSession playing so lock-screen does not drop session.
     updateMediaMetadata(track);
     setMediaSessionPlaybackState(this.shouldBePlaying ? "playing" : "paused");
     if (track.duration && track.duration > 0) {
@@ -694,21 +671,17 @@ export class AudioManager {
       priorityQueueCount: this.queue.getPriorityQueueCount(),
     });
 
-    // 2. Set stream URL on the persistent HTMLAudioElement
     const streamUrl = this.getStreamUrl(track, forceRefresh);
     this.isTransitioning = true;
     try { this.audio.src = streamUrl; } finally { this.isTransitioning = false; }
     this.trace("track.load", { forceRefresh });
     void this.resolveCurrentDuration();
-    // Assigning src starts resource selection. Avoid an additional load() reset
-    // at the lock-screen boundary; request playback in this same event handler.
 
     this.requestPlay();
     this.scheduleRecovery();
     this.prepareNextTrack();
   }
 
-  // Every play attempt is scoped to both the selected track and latest command.
   private requestPlay() {
     if (!this.shouldBePlaying || !this.currentTrack) return;
     this.ensureAudioSessionPlayback();
@@ -741,8 +714,6 @@ export class AudioManager {
       this.scheduleRecovery();
     }
   }
-
-  // ─── Queue Operations ────────────────────────────────────────────────────
 
   public setQueue(tracks: Track[], startIndex: number = 0) {
     this.cancelPendingRecommendations();
@@ -833,8 +804,6 @@ export class AudioManager {
     this.syncStore({ isMuted: muted });
   }
 
-  // ─── Pre-warming & Autoplay ──────────────────────────────────────────────
-
   private shouldPreloadNextBlob(): boolean {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       return true;
@@ -848,8 +817,6 @@ export class AudioManager {
 
   public prepareNextTrack(forceBlob = false) {
     const upcoming = this.queue.getUpcomingTracks(2);
-    // Keep current + nearest successor eligible for local Blob URLs (max 2 blobs in RAM),
-    // while retaining lightweight signed URL metadata for two successors.
     retainPreparedTracks(
       [
         ...(this.currentTrack ? [this.currentTrack.id] : []),
@@ -943,13 +910,6 @@ export class AudioManager {
     }
   }
 
-  // ─── Background Recovery ─────────────────────────────────────────────────
-
-  /**
-   * Reconciles audio state when the app returns from background / lock-screen.
-   * If the track ended while the phone was locked and the auto-advance was throttled,
-   * performs instant auto-advance recovery without double-advancing.
-   */
   private reconcileBackgroundState() {
     const isEnded = this.audio.ended;
     const isPaused = this.audio.paused;
@@ -961,7 +921,6 @@ export class AudioManager {
     this.scheduleEndCheck();
     if (this.recommendationRequest && this.audio.ended) return;
 
-    // An unpaused element can still be waiting for network data.
     const isPlayingMidTrack = !isPaused && this.audio.readyState >= 3 && (dur === 0 || curTime < dur - 1.5);
     if (isPlayingMidTrack) {
       this.syncStore({
@@ -973,7 +932,6 @@ export class AudioManager {
       return;
     }
 
-    // 2. Only recover if the track has genuinely reached the end AND playback is halted
     const trackFinished = isEnded;
 
     if (trackFinished && isPaused && this.shouldBePlaying && !this.isTransitioning) {
@@ -983,15 +941,12 @@ export class AudioManager {
     }
 
     if (this.shouldBePlaying && !trackFinished) {
-      // Re-enter play synchronously on foreground without restarting an active
-      // resolver request or spending a retry just because visibility changed.
       if (this.audio.paused) this.requestPlay();
       if (this.recoveryDeadline && Date.now() >= this.recoveryDeadline) this.recoverPlayback();
       else this.scheduleRecovery();
       return;
     }
 
-    // 3. Reconcile Zustand UI state with actual audio element reality
     this.syncStore({
       currentTime: curTime,
       duration: dur,
@@ -1057,7 +1012,6 @@ export class AudioManager {
     if (this.recoveryAttempts >= 1) {
       this.consecutiveFailures++;
       this.trace("recovery.exhausted", { failures: this.consecutiveFailures });
-      // Skip unavailable tracks, but stop rather than loop forever through failures.
       const next = this.queue.getNextTrack();
       if (this.consecutiveFailures < MAX_FAILED_TRACKS && next && next.id !== this.currentTrack.id) {
         this.playNext(true);
@@ -1073,8 +1027,6 @@ export class AudioManager {
     }
     this.recoveryAttempts++;
     const position = this.audio.currentTime;
-    // Replace the failed request once; use the direct Python endpoint for YTM
-    // so its 35s opening budget matches this player's 40s watchdog.
     this.playRequest++;
     this.pendingSeekTime = Number.isFinite(position) && position > 0 ? position : null;
     this.hasStartedCurrentTrack = false;
@@ -1130,13 +1082,9 @@ export class AudioManager {
   private checkTrackBoundary(trigger: string): boolean {
     if (!this.shouldBePlaying || !this.hasStartedCurrentTrack || this.isTransitioning || this.audio.seeking || this.pendingSeekTime !== null) return false;
     if (this.completedGeneration === this.playbackGeneration) return true;
-    // Resolver metadata belongs to the exact video ID. Never use a catalog-only
-    // duration or elapsed wall time: seeks and buffering make those unsafe.
     const overrun = this.resolvedDuration !== null && Number.isFinite(this.audio.currentTime)
       && this.audio.currentTime >= this.resolvedDuration + 2;
     const idleMs = this.observeProgress();
-    // Only accept a missing ended event after the verified tail was buffered
-    // and actual media position stopped moving. Duration alone is insufficient.
     const duration = this.resolvedDuration;
     const buffered = this.audio.buffered;
     const bufferedTail = duration !== null && buffered && buffered.length > 0
@@ -1169,13 +1117,10 @@ export class AudioManager {
     const rate = this.audio.playbackRate > 0 ? this.audio.playbackRate : 1;
     const remainingMs = this.resolvedDuration
       ? (this.resolvedDuration + 2 - this.audio.currentTime) * 1000 / rate : 5000;
-    // Re-read actual media position, never infer completion from timer expiry.
     this.endTimer = setTimeout(() => {
       this.endTimer = null;
       if (generation !== this.playbackGeneration) return;
       if (this.checkTrackBoundary("timer")) return;
-      // Detect a silent hang even when the browser emits no waiting/stalled.
-      // Delayed callbacks only inspect position; elapsed time never proves EOF.
       if (this.observeProgress() >= STREAM_WAIT_MS) {
         this.recoverPlayback();
         return;
@@ -1195,8 +1140,6 @@ export class AudioManager {
       ended: this.audio?.ended, seeking: this.audio?.seeking, playbackRate: this.audio?.playbackRate,
     });
   }
-
-  // ─── Persistence / Seek Resume ───────────────────────────────────────────
 
   public saveResumeState(force = false) {
     if (typeof window === "undefined" || !this.currentTrack) return;
@@ -1233,7 +1176,6 @@ export class AudioManager {
     if (typeof window === "undefined") return;
 
     try {
-      // Hydrate active track, queue, and settings from persisted store after page reload
       const storeState = this.storeSync?.getState?.();
       if (!this.currentTrack && storeState?.currentTrack) {
         const persistedTrack: Track = storeState.currentTrack;
@@ -1297,8 +1239,6 @@ export class AudioManager {
       audioLogger.warn("Error restoring resume state:", e);
     }
   }
-
-  // ─── Helpers ─────────────────────────────────────────────────────────────
 
   private getEffectiveDuration(): number {
     if (this.resolvedDuration) return this.resolvedDuration;

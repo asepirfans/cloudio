@@ -1,7 +1,7 @@
 import { createHmac } from "crypto";
 import type { NextRequest } from "next/server";
 
-const DEFAULT_STREAM_TOKEN_TTL_SECONDS = 600; // 10 minutes
+const DEFAULT_STREAM_TOKEN_TTL_SECONDS = 600;
 const MIN_STREAM_TOKEN_TTL_SECONDS = 60;
 const MAX_STREAM_TOKEN_TTL_SECONDS = 3600;
 

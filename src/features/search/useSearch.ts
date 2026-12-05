@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
+import { extractRecognizableSocialUrl } from "@/services/social-url";
 import type { SearchResults } from "@/types/music";
 
 const DEBOUNCE_MS = 300;
@@ -20,7 +21,6 @@ export function useSearch() {
       return;
     }
 
-    // Abort previous request
     abortRef.current?.abort();
     abortRef.current = new AbortController();
 
@@ -47,8 +47,10 @@ export function useSearch() {
   useEffect(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
 
-    if (!query.trim()) {
+    if (!query.trim() || extractRecognizableSocialUrl(query)) {
+      abortRef.current?.abort();
       setResults({ tracks: [], artists: [], total: 0 });
+      setError(null);
       setLoading(false);
       return;
     }

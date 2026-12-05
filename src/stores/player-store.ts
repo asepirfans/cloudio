@@ -28,7 +28,6 @@ export const usePlayerStore = create<PlayerState>()(
       toast: null,
       queuePulse: false,
 
-      // Playback Controls (delegated to AudioManager singleton)
       play: (track?: Track) => {
         if (track) {
           const { queue } = get();
@@ -175,7 +174,6 @@ export const usePlayerStore = create<PlayerState>()(
   )
 );
 
-// Connect AudioManager to sync Zustand UI state
 if (typeof window !== "undefined") {
   audioManager.setStoreSync({
     setState: (partial) => usePlayerStore.setState(partial),

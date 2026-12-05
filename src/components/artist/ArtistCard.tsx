@@ -23,7 +23,6 @@ export function ArtistCard({ artist, featured, onSelect }: ArtistCardProps) {
         aria-label={`Lihat profil dan koleksi lagu populer ${artist.name}`}
       >
         <div className="flex items-center gap-3.5 min-w-0">
-          {/* Avatar Circle */}
           <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden shrink-0 bg-neutral-900 border-2 border-sky-500/40 shadow-md group-hover:border-sky-400 transition-colors">
             {artist.artworkUrl ? (
               <Image
@@ -42,7 +41,6 @@ export function ArtistCard({ artist, featured, onSelect }: ArtistCardProps) {
             )}
           </div>
 
-          {/* Info */}
           <div className="min-w-0">
             <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-400 text-[10px] font-semibold tracking-wider uppercase mb-1">
               <span>Artis</span>
@@ -56,7 +54,6 @@ export function ArtistCard({ artist, featured, onSelect }: ArtistCardProps) {
           </div>
         </div>
 
-        {/* Action button */}
         <div className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 group-hover:bg-accent group-hover:text-white text-white/80 text-xs font-semibold transition-all">
           <Play size={13} fill="currentColor" />
           <span className="hidden sm:inline">Buka Profil</span>
@@ -73,7 +70,6 @@ export function ArtistCard({ artist, featured, onSelect }: ArtistCardProps) {
       className="w-28 sm:w-32 shrink-0 group touch-manipulation select-none flex flex-col items-center text-center transition-transform active:scale-[0.98]"
       aria-label={`Lihat profil ${artist.name}`}
     >
-      {/* Circular Avatar */}
       <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden mb-2 bg-neutral-900 border border-white/10 shadow-md group-hover:border-sky-400/60 transition-all">
         {artist.artworkUrl ? (
           <Image
@@ -92,7 +88,6 @@ export function ArtistCard({ artist, featured, onSelect }: ArtistCardProps) {
         )}
       </div>
 
-      {/* Info */}
       <p className="text-xs sm:text-sm font-semibold truncate w-full group-hover:text-sky-400 transition-colors text-white">
         {artist.name}
       </p>

@@ -2,19 +2,12 @@ import { ytmProvider } from "@/music/ytm/provider";
 import { audiusProvider } from "@/music/audius/provider";
 import type { Track, AlbumDetail, ArtistDetail, SearchResults } from "@/types/music";
 
-/**
- * Music Service — the only interface the UI touches.
- * Abstracts provider selection away from components.
- * Default provider: YouTube Music (complete catalog including Indonesian songs).
- * Fallback provider: Audius.
- */
 export const musicService = {
   async search(query: string): Promise<SearchResults> {
     const results = await ytmProvider.searchAll(query);
     if (results.tracks.length > 0 || results.artists.length > 0 || (results.albums && results.albums.length > 0)) {
       return results;
     }
-    // Fallback to Audius if YTM returns no tracks
     return audiusProvider.searchAll(query);
   },
 
@@ -35,7 +28,6 @@ export const musicService = {
   },
 
   async getTrack(id: string): Promise<Track | null> {
-    // id format: "provider:providerTrackId"
     const [provider, providerTrackId] = id.split(":");
     if (provider === "ytm") {
       return ytmProvider.getTrack(providerTrackId);

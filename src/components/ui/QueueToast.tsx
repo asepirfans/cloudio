@@ -25,7 +25,6 @@ export function QueueToast() {
           boxShadow: "0 20px 40px -10px rgba(0, 0, 0, 0.8), 0 0 15px rgba(56, 189, 248, 0.2)",
         }}
       >
-        {/* Left: Icon & Text */}
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <div className="w-8 h-8 rounded-full bg-sky-500/20 text-sky-400 border border-sky-500/40 flex items-center justify-center shrink-0">
             <Check size={16} className="text-sky-300 stroke-[2.5]" aria-hidden="true" />
@@ -41,7 +40,6 @@ export function QueueToast() {
           </div>
         </div>
 
-        {/* Right: Actions */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={() => {

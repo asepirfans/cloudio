@@ -17,7 +17,6 @@ self.addEventListener("install", (event) => {
       .then((cache) => cache.addAll(PRECACHE_ASSETS))
       .then(() => self.skipWaiting())
       .catch(() => {
-        // Pre-caching error handled gracefully
       })
   );
 });
@@ -40,30 +39,24 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
 
-  // Only handle GET requests
   if (request.method !== "GET") {
     return;
   }
 
   const url = new URL(request.url);
 
-  // Skip cross-origin requests
   if (url.origin !== self.location.origin) {
     return;
   }
 
-  // Media must bypass the worker: iOS suspends it while locked, stalling audio.
-  // The /stream-vault routes redirect to the resolver on the network instead.
   if (url.pathname.startsWith("/stream-vault/")) {
     return;
   }
 
-  // Do not cache API routes or stream endpoints (handled via IndexedDB)
   if (url.pathname.startsWith("/api/")) {
     return;
   }
 
-  // Handle page navigations (HTML) -> Network first, fallback to cached page or home
   if (request.mode === "navigate" || request.headers.get("accept")?.includes("text/html")) {
     event.respondWith(
       fetch(request)
@@ -90,7 +83,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Handle static assets (_next/static, icons, styles) -> Cache first, background refresh
   if (
     url.pathname.startsWith("/_next/static/") ||
     url.pathname.startsWith("/icons/") ||
@@ -103,7 +95,6 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       caches.match(request).then((cachedResponse) => {
         if (cachedResponse) {
-          // Fetch update in background to keep cache fresh
           fetch(request)
             .then((networkResponse) => {
               if (networkResponse && networkResponse.status === 200) {
@@ -111,7 +102,6 @@ self.addEventListener("fetch", (event) => {
               }
             })
             .catch(() => {
-              // Ignore background fetch failure when offline
             });
           return cachedResponse;
         }
@@ -132,7 +122,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Default fetch behavior
   event.respondWith(
     fetch(request).catch(() => caches.match(request))
   );

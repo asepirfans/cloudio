@@ -4,9 +4,6 @@ import { audioManager } from "@/audio/AudioManager";
 import { usePlayerStore } from "@/stores/player-store";
 import type { Track } from "@/types/music";
 
-/**
- * Returns the singleton HTMLAudioElement instance.
- */
 export function getAudio(): HTMLAudioElement {
   return audioManager.getAudioElement();
 }
@@ -15,20 +12,14 @@ export function getAudioElement(): HTMLAudioElement | null {
   return audioManager.getAudioElement();
 }
 
-/**
- * Initializes the AudioManager singleton.
- * Called once at the root layout via GlobalAudioEngine.
- */
 export function initAudioEngine() {
   if (typeof window === "undefined") return;
 
-  // Ensure store sync is wired
   audioManager.setStoreSync({
     setState: (partial) => usePlayerStore.setState(partial),
     getState: () => usePlayerStore.getState(),
   });
 
-  // Hydrate initial resume state if available
   audioManager.restoreResumeState();
   if (typeof (usePlayerStore as any).persist?.onFinishHydration === "function") {
     (usePlayerStore as any).persist.onFinishHydration(() => {
@@ -37,10 +28,6 @@ export function initAudioEngine() {
   }
 }
 
-/**
- * Directly initiates audio playback from a user tap/click event.
- * Runs inside the user gesture event loop to satisfy mobile browser autoplay policies.
- */
 export function playTrackDirectly(
   track: Track,
   options?: {
@@ -51,7 +38,6 @@ export function playTrackDirectly(
 ) {
   const store = usePlayerStore.getState();
 
-  // If already playing this track, toggle play/pause
   if (store.currentTrack?.id === track.id) {
     if (store.isPlaying) {
       audioManager.pause();

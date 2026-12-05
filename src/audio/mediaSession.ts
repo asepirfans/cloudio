@@ -12,10 +12,6 @@ export interface MediaSessionActionHandlers {
   onStop?: () => void;
 }
 
-/**
- * Attaches standard action handlers to navigator.mediaSession.
- * Handles lock-screen / notification controls for Android Chrome and Safari/iOS.
- */
 export function setupMediaSession(handlers: MediaSessionActionHandlers) {
   if (typeof window === "undefined" || !("mediaSession" in navigator)) return;
 
@@ -46,9 +42,6 @@ export function setupMediaSession(handlers: MediaSessionActionHandlers) {
       }
     });
 
-    // iOS may render +/- 10s controls even when nexttrack/previoustrack are
-    // registered. The lock-screen layout is owned by WebKit, so make those
-    // fallback actions behave as track navigation for this music player.
     try {
       navigator.mediaSession.setActionHandler("seekforward", () => {
         audioLogger.log("MediaSession action: seekforward-as-nexttrack");
@@ -59,7 +52,6 @@ export function setupMediaSession(handlers: MediaSessionActionHandlers) {
         handlers.onPrevious();
       });
     } catch {
-      // ignore
     }
 
     try {
@@ -67,16 +59,12 @@ export function setupMediaSession(handlers: MediaSessionActionHandlers) {
         handlers.onStop ? handlers.onStop() : handlers.onPause();
       });
     } catch {
-      // Optional on some browsers
     }
   } catch (err: any) {
     audioLogger.warn("Error registering MediaSession action handlers:", err?.message || err);
   }
 }
 
-/**
- * Updates lock-screen track metadata (title, artist, album, artwork)
- */
 export function updateMediaMetadata(track: Track | null) {
   if (typeof window === "undefined" || !("mediaSession" in navigator)) return;
 
@@ -107,22 +95,14 @@ export function updateMediaMetadata(track: Track | null) {
   }
 }
 
-/**
- * Updates navigator.mediaSession.playbackState ("playing" | "paused" | "none")
- */
 export function setMediaSessionPlaybackState(state: "playing" | "paused" | "none") {
   if (typeof window === "undefined" || !("mediaSession" in navigator)) return;
   try {
     navigator.mediaSession.playbackState = state;
   } catch (err: any) {
-    // Some older browsers or mobile implementations might throw
   }
 }
 
-/**
- * Synchronizes playback duration, position, and rate to the system lock-screen scrubber.
- * Guarded against NaN, negative numbers, or position > duration errors.
- */
 export function setMediaSessionPosition(
   position: number,
   duration: number,
@@ -154,6 +134,5 @@ export function setMediaSessionPosition(
       position: safePosition,
     });
   } catch (err) {
-    // Ignore harmless out-of-range temporary states during fast seeks
   }
 }

@@ -35,12 +35,11 @@ const nextConfig: NextConfig = {
         { key: "X-Content-Type-Options", value: "nosniff" },
         { key: "X-Frame-Options", value: "DENY" },
         { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-        { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
+        { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=(), payment=(), usb=()" },
         { key: "Content-Security-Policy", value: contentSecurityPolicy },
       ],
     },
   ],
-  // Allow mobile and local network access in development (hostnames only)
   allowedDevOrigins: localIps,
 };
 

@@ -19,7 +19,6 @@ interface CachedTranslation {
   expiresAt: number;
 }
 
-// In-memory cache for translated lyrics with TTL and entry cap
 const translationCache = new Map<string, CachedTranslation>();
 
 function getCacheKey(lines: string[], targetLang: string): string {
@@ -140,7 +139,6 @@ async function translateViaMyMemory(
           }
         }
       } catch {
-        // Keep original line on single-line fallback error
       }
       results[current] = { idx: item.idx, text: item.text };
     }
@@ -262,7 +260,6 @@ export async function POST(req: NextRequest) {
       if (req.signal?.aborted) {
         return NextResponse.json({ error: "Request aborted" }, { status: 499 });
       }
-      // Tier 2 Fallback: bounded MyMemory Translation API with concurrency limit
       console.warn("[API /lyrics/translate] Google translate failed, activating MyMemory fallback...");
       const fallback = await translateViaMyMemory(nonEmptyItems, targetLang, req.signal);
       if (fallback.translatedCount === 0) {
@@ -271,7 +268,6 @@ export async function POST(req: NextRequest) {
       for (const item of fallback.results) {
         finalResult[item.idx] = item.text;
       }
-      // Preserve untouched lines beyond MAX_MYMEMORY_LINES if any
       for (let i = MAX_MYMEMORY_LINES; i < nonEmptyItems.length; i++) {
         finalResult[nonEmptyItems[i].idx] = nonEmptyItems[i].text;
       }

@@ -1,11 +1,6 @@
-/**
- * Audius API client — uses public discovery nodes, no API key required.
- * Discovery node list fetched dynamically from https://api.audius.co
- */
-
 const AUDIUS_REGISTRY = "https://api.audius.co";
 const FALLBACK_AUDIUS_NODE = "https://discoveryprovider.audius.co";
-const APP_NAME = "Cloudio"; // app name for Audius API identification
+const APP_NAME = "Cloudio";
 const NODE_CACHE_TTL_MS = 60 * 60 * 1000;
 const AUDIUS_FETCH_TIMEOUT_MS = 10000;
 
@@ -44,7 +39,6 @@ export function validateAudiusNodeUrl(raw: unknown): string | null {
 
   const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
   if (!hostname || !hostname.includes(".")) return null;
-  // Reject IPv4, integer/hex IP encodings, and IPv6 literals
   if (
     hostname.includes(":") ||
     hostname.startsWith("[") ||

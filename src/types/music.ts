@@ -124,7 +124,6 @@ export interface PlayerState {
   toast: QueueToastState | null;
   queuePulse: boolean;
 
-  // Actions
   play: (track?: Track) => void;
   playSmartQueue: (track: Track) => Promise<void>;
   pause: () => void;

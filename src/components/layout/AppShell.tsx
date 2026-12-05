@@ -6,28 +6,31 @@ import { DesktopPlayer } from "@/components/player/DesktopPlayer";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-dvh w-full max-w-full overflow-hidden" style={{ backgroundColor: "var(--color-bg)" }}>
-      {/* Desktop sidebar */}
-      <Sidebar />
+    <div
+      className="flex flex-col h-dvh w-full max-w-full overflow-hidden md:p-2 md:gap-2"
+      style={{ backgroundColor: "var(--color-bg)" }}
+    >
+      <div className="flex flex-1 min-h-0 w-full max-w-full overflow-hidden md:gap-2">
+        <Sidebar />
 
-      {/* Main content area */}
-      <div className="flex flex-col flex-1 min-w-0 w-full max-w-full overflow-hidden">
-        {/* Scrollable page content */}
         <main
           id="main-content"
-          className="flex-1 overflow-y-auto overflow-x-hidden w-full max-w-full md:pb-24 md:pt-3"
-          style={{
-            paddingBottom: "calc(8.5rem + env(safe-area-inset-bottom))",
-          }}
+          className="relative flex-1 min-w-0 overflow-y-auto overflow-x-hidden w-full max-w-full pb-[calc(9.5rem+env(safe-area-inset-bottom))] md:pb-8 md:rounded-2xl md:border md:border-white/[0.07] md:bg-[#131315]"
         >
-          {children}
+          <div
+            className="hidden md:block pointer-events-none absolute inset-x-0 top-0 h-64 z-0"
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(255, 250, 242, 0.03) 0%, transparent 100%)",
+            }}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 min-h-full">{children}</div>
         </main>
-
-        {/* Desktop persistent bottom player */}
-        <DesktopPlayer />
       </div>
 
-      {/* Mobile bottom navigation */}
+      <DesktopPlayer />
+
       <BottomNav />
     </div>
   );

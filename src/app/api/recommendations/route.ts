@@ -46,11 +46,9 @@ export async function GET(req: NextRequest) {
       seenIds.add(providerTrackId);
     }
 
-    // 1. Primary: YouTube Music Native getUpNext Radio
     if (providerTrackId) {
       try {
         const upNext = await yt.music.getUpNext(providerTrackId);
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const contents = (upNext.contents || []) as any[];
 
         for (const item of contents) {
@@ -68,7 +66,6 @@ export async function GET(req: NextRequest) {
 
           const artworkUrl = item.thumbnail?.[0]?.url;
 
-          // Duration parsing
           let durationSeconds: number | undefined = undefined;
           if (typeof item.duration?.seconds === "number") {
             durationSeconds = item.duration.seconds;
@@ -97,7 +94,6 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 2. Secondary / Fallback: Top songs by the same artist
     if (tracks.length < 10 && artist.trim()) {
       const cleanArtist = artist.split(/[(,]|feat\./i)[0].trim();
       try {
@@ -115,7 +111,6 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 3. Guaranteed safety net fallback if still empty
     if (tracks.length === 0) {
       try {
         const fallbackSearch = await yt.music.search("popular hits", { type: "song" });

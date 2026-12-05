@@ -2,6 +2,7 @@
 
 import type { Track } from "@/types/music";
 import { getDirectStreamUrl } from "@/audio/preload";
+import { recordTrackAffinity } from "@/services/taste-profile";
 
 export interface OfflineTrackRecord {
   id: string;
@@ -22,9 +23,9 @@ export interface OfflineTrackSummary {
 const DB_NAME = "cloudbeats_offline_db";
 const DB_VERSION = 1;
 const STORE_NAME = "tracks";
-const MAX_OFFLINE_BYTES = 50 * 1024 * 1024; // 50 MiB cap per offline track
+const MAX_OFFLINE_BYTES = 50 * 1024 * 1024;
 const MAX_OFFLINE_CHUNKS = 64;
-const OFFLINE_CHUNK_SIZE = 1024 * 1024; // 1 MiB chunks
+const OFFLINE_CHUNK_SIZE = 1024 * 1024;
 const OFFLINE_FETCH_TIMEOUT_MS = 30000;
 const SAFE_AUDIO_MIME_REGEX = /^(?:audio\/[a-z0-9.+-]+|video\/mp4|application\/octet-stream)$/;
 
@@ -121,9 +122,6 @@ function getDB(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-/**
- * Initialize offline storage cache into memory for instant synchronous checks.
- */
 export async function initOfflineStorage(): Promise<void> {
   if (isInitialized || typeof window === "undefined") return;
   try {
@@ -143,7 +141,6 @@ export async function initOfflineStorage(): Promise<void> {
       request.onerror = () => reject(request.error);
     });
 
-    // Background pre-warm object URLs so playback of offline tracks is 100% synchronous
     const allRecordsReq = (await getDB()).transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).getAll();
     allRecordsReq.onsuccess = () => {
       const records = (allRecordsReq.result || []) as OfflineTrackRecord[];
@@ -158,23 +155,14 @@ export async function initOfflineStorage(): Promise<void> {
   }
 }
 
-/**
- * Fast synchronous check if a track is in the offline bucket.
- */
 export function isTrackOffline(trackId: string): boolean {
   return offlineTrackIds.has(trackId);
 }
 
-/**
- * Synchronously get pre-warmed Object URL if track is offline and cached in memory.
- */
 export function getSyncOfflineTrackUrl(trackId: string): string | null {
   return memoryUrlCache.get(trackId) || null;
 }
 
-/**
- * Get an active Object URL for a downloaded track.
- */
 export async function getOfflineTrackUrl(trackId: string): Promise<string | null> {
   if (!offlineTrackIds.has(trackId)) return null;
 
@@ -189,9 +177,6 @@ export async function getOfflineTrackUrl(trackId: string): Promise<string | null
   return url;
 }
 
-/**
- * Fetch track audio blob from IndexedDB.
- */
 export async function getOfflineTrackBlob(trackId: string): Promise<Blob | null> {
   try {
     const db = await getDB();
@@ -211,9 +196,6 @@ export async function getOfflineTrackBlob(trackId: string): Promise<Blob | null>
   }
 }
 
-/**
- * Download a track audio stream and save it into the offline bucket.
- */
 export async function saveTrackOffline(
   track: Track,
   onProgress?: (receivedBytes: number, totalBytes: number) => void
@@ -224,7 +206,6 @@ export async function saveTrackOffline(
   let blob: Blob;
 
   try {
-    // 1. Probe total size and content-type using Range bytes=0-0 to bypass YouTube throttling
     const probeRes = await fetch(streamUrl, {
       headers: { Range: "bytes=0-0" },
       cache: "no-store",
@@ -250,7 +231,6 @@ export async function saveTrackOffline(
         throw new Error("Ukuran file audio melebihi batas 50 MB");
       }
 
-      // Chunked range download: Bypasses YouTube content pacing (116s -> 0.7s)
       const totalBytes = parsedRange.total;
       const chunks: BlobPart[] = [];
       let downloadedBytes = 0;
@@ -297,7 +277,6 @@ export async function saveTrackOffline(
 
       blob = new Blob(chunks, { type: contentType });
     } else {
-      // Fallback: direct bounded stream fetch
       const directRes = await fetch(streamUrl, {
         cache: "no-store",
         signal: AbortSignal.timeout(OFFLINE_FETCH_TIMEOUT_MS * 2),
@@ -348,9 +327,9 @@ export async function saveTrackOffline(
   await new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => {
       offlineTrackIds.add(track.id);
-      // Create and cache object url
       const url = URL.createObjectURL(blob);
       memoryUrlCache.set(track.id, url);
+      recordTrackAffinity(cleanTrack, 4);
       notifyStorageUpdated();
       resolve();
     };
@@ -358,9 +337,6 @@ export async function saveTrackOffline(
   });
 }
 
-/**
- * Remove a track from the offline bucket.
- */
 export async function removeTrackOffline(trackId: string): Promise<void> {
   try {
     const db = await getDB();
@@ -386,9 +362,6 @@ export async function removeTrackOffline(trackId: string): Promise<void> {
   }
 }
 
-/**
- * Get all offline track summaries in the bucket.
- */
 export async function getAllOfflineTracks(): Promise<OfflineTrackSummary[]> {
   try {
     const db = await getDB();
@@ -416,17 +389,11 @@ export async function getAllOfflineTracks(): Promise<OfflineTrackSummary[]> {
   }
 }
 
-/**
- * Calculate total size of the offline bucket in bytes.
- */
 export async function getOfflineStorageSize(): Promise<number> {
   const tracks = await getAllOfflineTracks();
   return tracks.reduce((acc, curr) => acc + (curr.size || 0), 0);
 }
 
-/**
- * Clear all tracks from the offline bucket.
- */
 export async function clearAllOffline(): Promise<void> {
   try {
     const db = await getDB();
@@ -449,9 +416,6 @@ export async function clearAllOffline(): Promise<void> {
   }
 }
 
-/**
- * Format bytes to human readable format (e.g. "42.5 MB").
- */
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 MB";
   const mb = bytes / (1024 * 1024);

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { Track } from "@/types/music";
+import { recordTrackAffinity } from "@/services/taste-profile";
 
 export interface Playlist {
   id: string;
@@ -88,6 +89,7 @@ export const usePlaylistStore = create<PlaylistState>()(
           }),
         }));
 
+        recordTrackAffinity(track, 3.5);
         return true;
       },
 

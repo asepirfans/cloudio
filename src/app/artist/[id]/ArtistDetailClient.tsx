@@ -3,8 +3,11 @@
 import { useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Play, Pause, ListPlus, Mic2, Clock, Check } from "lucide-react";
+import { ArrowLeft, Play, Pause, ListPlus, Mic2, Clock, Check, MoreHorizontal } from "lucide-react";
 import { usePlayerStore } from "@/stores/player-store";
+import { useArtworkPalette } from "@/hooks/useArtworkPalette";
+import { AudioEqualizer } from "@/components/ui/AudioEqualizer";
+import { TrackActionsModal } from "@/components/track/TrackActionsModal";
 import { playTrackDirectly, getAudio } from "@/player/audio-engine";
 import type { ArtistDetail, Track } from "@/types/music";
 
@@ -22,7 +25,9 @@ function formatDuration(seconds?: number): string {
 export function ArtistDetailClient({ artist }: ArtistDetailClientProps) {
   const router = useRouter();
   const [justAddedAll, setJustAddedAll] = useState(false);
+  const [menuTrack, setMenuTrack] = useState<Track | null>(null);
   const { currentTrack, isPlaying, playNext, showQueueToast } = usePlayerStore();
+  const palette = useArtworkPalette(artist.artworkUrl);
 
   const isCurrentArtistActive =
     Boolean(currentTrack && artist.popularTracks.some((t) => t.id === currentTrack.id));
@@ -37,7 +42,6 @@ export function ArtistDetailClient({ artist }: ArtistDetailClientProps) {
       return;
     }
 
-    // Play starting from first popular song with sequential queue
     playTrackDirectly(artist.popularTracks[0], {
       queue: artist.popularTracks,
       index: 0,
@@ -46,7 +50,6 @@ export function ArtistDetailClient({ artist }: ArtistDetailClientProps) {
   };
 
   const handlePlayTrack = (track: Track, index: number) => {
-    // Play selected track with sequential artist popular queue
     playTrackDirectly(track, {
       queue: artist.popularTracks,
       index,
@@ -56,7 +59,6 @@ export function ArtistDetailClient({ artist }: ArtistDetailClientProps) {
   const handleAddAllToQueue = () => {
     if (!artist.popularTracks.length) return;
 
-    // Add all tracks to queue in order
     for (let i = artist.popularTracks.length - 1; i >= 0; i--) {
       playNext(artist.popularTracks[i]);
     }
@@ -91,199 +93,255 @@ export function ArtistDetailClient({ artist }: ArtistDetailClientProps) {
   };
 
   return (
-    <div className="w-full max-w-3xl mx-auto px-4 pt-[max(1rem,env(safe-area-inset-top))] md:pt-6 pb-28 overflow-x-hidden">
-      {/* Top Navigation */}
-      <div className="mb-4">
+    <div className="w-full max-w-3xl lg:max-w-6xl mx-auto px-4 md:px-8 pt-[max(1rem,env(safe-area-inset-top))] md:pt-7 pb-28 md:pb-10 overflow-x-hidden">
+      <div className="mb-5">
         <button
+          type="button"
           onClick={() => router.back()}
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium text-white/70 hover:text-white bg-white/5 hover:bg-white/10 transition-colors touch-manipulation cursor-pointer active:scale-95"
+          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] transition-colors touch-manipulation cursor-pointer active:scale-95"
           aria-label="Kembali"
         >
-          <ArrowLeft size={16} />
+          <ArrowLeft size={15} />
           <span>Kembali</span>
         </button>
       </div>
 
-      {/* Hero Artist Header */}
-      <div className="flex flex-col sm:flex-row items-center sm:items-end gap-6 mb-8 p-4 sm:p-6 rounded-2xl bg-gradient-to-b from-sky-500/15 via-white/[0.02] to-transparent border border-white/5">
-        {/* Avatar Circle */}
-        <div className="relative w-36 h-36 sm:w-44 sm:h-44 shrink-0 rounded-full overflow-hidden shadow-2xl bg-neutral-900 border-2 border-sky-400/40">
-          {artist.artworkUrl ? (
-            <Image
-              src={artist.artworkUrl}
-              alt={artist.name}
-              width={180}
-              height={180}
-              className="w-full h-full object-cover"
-              unoptimized
-              priority
-              referrerPolicy="no-referrer"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center bg-white/5">
-              <Mic2 size={48} className="text-white/20" />
-            </div>
-          )}
-        </div>
-
-        {/* Artist Meta */}
-        <div className="flex-1 min-w-0 text-center sm:text-left">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-400 text-xs font-semibold uppercase tracking-wider mb-2">
-            <Mic2 size={12} />
-            <span>Artis</span>
-          </div>
-
-          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white mb-1.5">
-            {artist.name}
-          </h1>
-
-          <p className="text-xs text-white/50 font-mono">
-            {artist.popularTracks.length} Lagu Terpopuler
-          </p>
-
-          {/* Action Buttons Row */}
-          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 mt-5">
-            <button
-              onClick={handlePlayAll}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-accent hover:bg-accent/90 text-white text-sm font-semibold shadow-lg shadow-sky-500/20 hover:scale-[1.02] active:scale-95 transition-all touch-manipulation cursor-pointer"
-              aria-label="Putar Seluruh Lagu Populer"
-            >
-              {isCurrentArtistActive && isPlaying ? (
-                <>
-                  <Pause size={17} fill="currentColor" />
-                  <span>Jeda</span>
-                </>
-              ) : (
-                <>
-                  <Play size={17} fill="currentColor" />
-                  <span>Putar Populer</span>
-                </>
-              )}
-            </button>
-
-            <button
-              onClick={handleAddAllToQueue}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-full border text-xs font-medium transition-all touch-manipulation cursor-pointer active:scale-95 ${
-                justAddedAll
-                  ? "bg-sky-500/20 text-sky-400 border-sky-500/40"
-                  : "bg-white/5 hover:bg-white/10 text-white/80 hover:text-white border-white/10"
-              }`}
-              aria-label="Tambahkan seluruh lagu populer ke antrean"
-            >
-              {justAddedAll ? (
-                <>
-                  <Check size={16} className="text-sky-400 stroke-[2.5]" />
-                  <span>Semua Masuk Antrean</span>
-                </>
-              ) : (
-                <>
-                  <ListPlus size={16} />
-                  <span>Tambah Semua</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Popular Tracks Section */}
-      <section aria-labelledby="popular-tracks-heading" className="w-full">
-        <div className="flex items-center justify-between px-3 py-2 border-b border-white/5 text-xs text-white/40 uppercase tracking-wider font-semibold mb-2">
-          <div className="flex items-center gap-4">
-            <span className="w-6 text-center">#</span>
-            <h2 id="popular-tracks-heading" className="text-xs font-semibold uppercase tracking-wider text-white/40">
-              Lagu Terpopuler
-            </h2>
-          </div>
-          <div className="flex items-center gap-2">
-            <Clock size={14} />
-          </div>
-        </div>
-
-        <div className="space-y-0.5">
-          {artist.popularTracks.map((track, idx) => {
-            const isActive = currentTrack?.id === track.id;
-
-            return (
-              <div
-                key={`artist-track-${track.id}-${idx}`}
-                onClick={() => handlePlayTrack(track, idx)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => e.key === "Enter" && handlePlayTrack(track, idx)}
-                className={`w-full max-w-full flex items-center gap-3 px-3 py-2.5 rounded-xl group transition-colors cursor-pointer select-none touch-manipulation active:scale-[0.99] ${
-                  isActive ? "bg-white/10" : "hover:bg-white/5"
-                }`}
-                aria-label={`Putar lagu ${track.title}`}
-              >
-                {/* Track Number / Active indicator */}
-                <div className="w-6 text-center shrink-0">
-                  {isActive && isPlaying ? (
-                    <span className="text-accent text-xs font-mono">▶</span>
-                  ) : (
-                    <span
-                      className="text-xs group-hover:hidden"
-                      style={{ color: "var(--color-text-muted)" }}
-                    >
-                      {idx + 1}
-                    </span>
-                  )}
-                  <span className="hidden group-hover:inline-block text-white text-xs">
-                    <Play size={12} fill="currentColor" />
-                  </span>
-                </div>
-
-                {/* Artwork Thumbnail */}
-                {track.artworkUrl && (
-                  <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-neutral-900 border border-white/5">
-                    <Image
-                      src={track.artworkUrl}
-                      alt=""
-                      width={40}
-                      height={40}
-                      className="w-full h-full object-cover"
-                      unoptimized
-                      referrerPolicy="no-referrer"
-                    />
+      <div className="lg:grid lg:grid-cols-12 lg:gap-8 xl:gap-10 lg:items-start">
+        <aside className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-7 mb-7 lg:mb-0">
+          <div
+            className="relative overflow-hidden rounded-2xl lg:rounded-3xl p-5 lg:p-6 border border-white/[0.08] shadow-xl shadow-black/40 transition-all duration-700"
+            style={{
+              background: `linear-gradient(180deg, rgba(${palette.accentRgb}, 0.14) 0%, #161618 52%, #131315 100%)`,
+            }}
+          >
+            <div className="relative z-10 flex flex-col sm:flex-row lg:flex-col items-center sm:items-end lg:items-center gap-5 lg:gap-6">
+              <div className="relative w-36 h-36 sm:w-40 sm:h-40 lg:w-52 lg:h-52 shrink-0 rounded-full overflow-hidden bg-neutral-900 border border-white/15 shadow-[0_18px_45px_rgba(0,0,0,0.55)]">
+                {artist.artworkUrl ? (
+                  <Image
+                    src={artist.artworkUrl}
+                    alt={artist.name}
+                    width={220}
+                    height={220}
+                    className="w-full h-full object-cover"
+                    unoptimized
+                    priority
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center bg-white/5">
+                    <Mic2 size={52} className="text-white/20" />
                   </div>
                 )}
+              </div>
 
-                {/* Track info */}
-                <div className="flex-1 min-w-0">
-                  <p
-                    className={`text-sm font-medium truncate ${
-                      isActive ? "text-accent font-semibold" : "text-white"
-                    }`}
-                  >
-                    {track.title}
-                  </p>
-                  <p className="text-xs text-white/50 truncate mt-0.5">
-                    {track.artist}
-                  </p>
+              <div className="flex-1 min-w-0 w-full text-center sm:text-left lg:text-center">
+                <div
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold uppercase tracking-wider mb-2.5 transition-colors duration-500"
+                  style={{
+                    backgroundColor: `rgba(${palette.accentRgb}, 0.16)`,
+                    borderColor: `rgba(${palette.accentRgb}, 0.34)`,
+                    color: palette.softTextHex,
+                  }}
+                >
+                  <Mic2 size={12} />
+                  <span>Artis</span>
                 </div>
 
-                {/* Add to queue action */}
-                <button
-                  type="button"
-                  onClick={(e) => handleAddSingleTrack(track, e)}
-                  className="shrink-0 p-2 rounded-full text-white/40 hover:text-white hover:bg-white/10 active:scale-95 transition-all touch-manipulation cursor-pointer"
-                  title="Tambahkan ke antrean berikutnya"
-                  aria-label={`Tambahkan ${track.title} ke antrean`}
-                >
-                  <ListPlus size={16} />
-                </button>
+                <h1 className="text-2xl sm:text-3xl lg:text-3xl font-bold tracking-tight text-white mb-1.5 line-clamp-2">
+                  {artist.name}
+                </h1>
 
-                {/* Duration */}
-                {track.duration ? (
-                  <span className="text-xs text-white/40 font-mono shrink-0 w-10 text-right">
-                    {formatDuration(track.duration)}
-                  </span>
-                ) : null}
+                <p className="text-xs text-white/50 font-mono">
+                  {artist.popularTracks.length} Lagu Terpopuler
+                </p>
+
+                <div className="flex flex-wrap items-center justify-center sm:justify-start lg:justify-center gap-2.5 mt-5">
+                  <button
+                    type="button"
+                    onClick={handlePlayAll}
+                    className="flex-1 sm:flex-none lg:flex-1 flex items-center justify-center gap-2 px-5 py-2.5 rounded-full text-[#090b0e] text-sm font-semibold hover:brightness-110 active:scale-95 transition-all touch-manipulation cursor-pointer"
+                    style={{
+                      backgroundColor: palette.accentHex,
+                    }}
+                    aria-label="Putar Seluruh Lagu Populer"
+                  >
+                    {isCurrentArtistActive && isPlaying ? (
+                      <>
+                        <Pause size={16} fill="currentColor" />
+                        <span>Jeda</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play size={16} fill="currentColor" />
+                        <span>Putar Populer</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleAddAllToQueue}
+                    className={`flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full border text-xs font-medium transition-all touch-manipulation cursor-pointer active:scale-95 ${
+                      justAddedAll
+                        ? "bg-sky-500/20 text-sky-300 border-sky-400/40"
+                        : "bg-white/[0.06] hover:bg-white/[0.12] text-white/85 hover:text-white border-white/10"
+                    }`}
+                    aria-label="Tambahkan seluruh lagu populer ke antrean"
+                  >
+                    {justAddedAll ? (
+                      <>
+                        <Check size={15} className="text-sky-400 stroke-[2.5]" />
+                        <span>Masuk Antrean</span>
+                      </>
+                    ) : (
+                      <>
+                        <ListPlus size={15} />
+                        <span>Antrean</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-            );
-          })}
-        </div>
-      </section>
+            </div>
+          </div>
+        </aside>
+
+        <section
+          aria-labelledby="popular-tracks-heading"
+          className="lg:col-span-7 xl:col-span-8 w-full lg:rounded-3xl lg:border lg:border-white/[0.07] lg:bg-white/[0.02] lg:p-5"
+        >
+          <div className="flex items-center justify-between px-3 py-2.5 border-b border-white/[0.07] text-[11px] text-white/45 uppercase tracking-wider font-semibold mb-2">
+            <div className="flex items-center gap-4">
+              <span className="w-6 text-center">#</span>
+              <h2 id="popular-tracks-heading" className="text-[11px] font-semibold uppercase tracking-wider text-white/45">
+                Lagu Terpopuler
+              </h2>
+            </div>
+            <div className="flex items-center gap-2 pr-1">
+              <Clock size={13} />
+            </div>
+          </div>
+
+          <div className="space-y-0.5">
+            {artist.popularTracks.map((track, idx) => {
+              const isActive = currentTrack?.id === track.id;
+
+              return (
+                <div
+                  key={`artist-track-${track.id}-${idx}`}
+                  onClick={() => handlePlayTrack(track, idx)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => e.key === "Enter" && handlePlayTrack(track, idx)}
+                  className={`w-full max-w-full flex items-center gap-3 px-3 py-2.5 rounded-xl group transition-colors cursor-pointer select-none touch-manipulation active:scale-[0.99] border ${
+                    isActive
+                      ? ""
+                      : "border-transparent hover:bg-white/[0.05]"
+                  }`}
+                  style={
+                    isActive
+                      ? {
+                          backgroundColor: `rgba(${palette.accentRgb}, 0.14)`,
+                          borderColor: `rgba(${palette.accentRgb}, 0.28)`,
+                        }
+                      : undefined
+                  }
+                  aria-label={`Putar lagu ${track.title}`}
+                >
+                  <div className="w-6 flex items-center justify-center shrink-0">
+                    {isActive ? (
+                      <AudioEqualizer
+                        isPlaying={isPlaying}
+                        size="sm"
+                        color={palette.accentHex}
+                        bars={3}
+                      />
+                    ) : (
+                      <>
+                        <span
+                          className="text-xs group-hover:hidden font-mono"
+                          style={{ color: "var(--color-text-muted)" }}
+                        >
+                          {idx + 1}
+                        </span>
+                        <span
+                          className="hidden group-hover:inline-block text-xs"
+                          style={{ color: palette.accentHex }}
+                        >
+                          <Play size={12} fill="currentColor" />
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {track.artworkUrl && (
+                    <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-neutral-900 border border-white/[0.08]">
+                      <Image
+                        src={track.artworkUrl}
+                        alt=""
+                        width={40}
+                        height={40}
+                        className="w-full h-full object-cover"
+                        unoptimized
+                        referrerPolicy="no-referrer"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex-1 min-w-0">
+                    <p
+                      className={`text-sm truncate ${
+                        isActive ? "font-semibold" : "font-medium text-white"
+                      }`}
+                      style={isActive ? { color: palette.softTextHex } : undefined}
+                    >
+                      {track.title}
+                    </p>
+                    <p className="text-xs text-white/50 truncate mt-0.5">
+                      {track.artist}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => handleAddSingleTrack(track, e)}
+                    className="shrink-0 p-2 rounded-full text-white/40 hover:text-sky-400 hover:bg-white/10 active:scale-95 transition-all touch-manipulation cursor-pointer opacity-75 lg:opacity-0 lg:group-hover:opacity-100"
+                    title="Tambahkan ke antrean berikutnya"
+                    aria-label={`Tambahkan ${track.title} ke antrean`}
+                  >
+                    <ListPlus size={16} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenuTrack(track);
+                    }}
+                    className="shrink-0 p-2 rounded-full text-white/45 hover:text-white hover:bg-white/10 active:scale-95 transition-all touch-manipulation cursor-pointer"
+                    title="Opsi lagu & Unduh MP3"
+                    aria-label={`Opsi untuk ${track.title}`}
+                  >
+                    <MoreHorizontal size={16} />
+                  </button>
+
+                  {track.duration ? (
+                    <span className="text-xs text-white/45 font-mono shrink-0 w-10 text-right tabular-nums">
+                      {formatDuration(track.duration)}
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+
+      <TrackActionsModal
+        track={menuTrack}
+        isOpen={Boolean(menuTrack)}
+        onClose={() => setMenuTrack(null)}
+      />
     </div>
   );
 }

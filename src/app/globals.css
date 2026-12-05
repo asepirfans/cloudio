@@ -1,34 +1,28 @@
 @import "tailwindcss";
 
 @theme {
-  /* Sky Blue accent palette */
-  --color-accent: #38bdf8;
-  --color-accent-hover: #0ea5e9;
-  --color-accent-dim: #0c4a6e;
-  --color-accent-subtle: #082f49;
+  --color-accent: #42b4ec;
+  --color-accent-hover: #289fd9;
+  --color-accent-dim: #164863;
+  --color-accent-subtle: #112d3d;
 
-  /* Dark surfaces */
-  --color-bg: #0a0a0a;
-  --color-surface: #111111;
-  --color-elevated: #181818;
-  --color-overlay: #1f1f1f;
+  --color-bg: #0c0c0d;
+  --color-surface: #141416;
+  --color-elevated: #1c1c1f;
+  --color-overlay: #242428;
 
-  /* Borders */
-  --color-border: #262626;
-  --color-border-subtle: #1c1c1c;
+  --color-border: #29292d;
+  --color-border-subtle: #1f1f22;
 
-  /* Typography */
-  --color-text-primary: #f4f4f5;
-  --color-text-secondary: #a1a1aa;
-  --color-text-muted: #71717a;
-  --color-text-disabled: #3f3f46;
+  --color-text-primary: #f4f2ee;
+  --color-text-secondary: #a6a39e;
+  --color-text-muted: #767470;
+  --color-text-disabled: #454340;
 
-  /* Semantic */
   --color-error: #f87171;
   --color-success: #4ade80;
   --color-warning: #fbbf24;
 
-  /* Spacing / radius */
   --radius-artwork: 8px;
   --radius-button: 8px;
   --radius-input: 8px;
@@ -73,7 +67,6 @@
     position: relative;
   }
 
-  /* Safe area utilities for iPhone */
   .safe-top {
     padding-top: env(safe-area-inset-top);
   }
@@ -90,14 +83,12 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 
-  /* Focus styles */
   :focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
     border-radius: 4px;
   }
 
-  /* Scrollbars */
   ::-webkit-scrollbar {
     width: 4px;
     height: 4px;
@@ -113,7 +104,6 @@
     background: var(--color-text-muted);
   }
 
-  /* Reduced motion */
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -126,27 +116,22 @@
 }
 
 @layer utilities {
-  /* Accent utilities */
   .text-accent { color: var(--color-accent); }
   .bg-accent { background-color: var(--color-accent); }
   .border-accent { border-color: var(--color-accent); }
 
-  /* Surface utilities */
   .bg-surface { background-color: var(--color-surface); }
   .bg-elevated { background-color: var(--color-elevated); }
   .bg-overlay { background-color: var(--color-overlay); }
   .border-base { border-color: var(--color-border); }
 
-  /* Text utilities */
   .text-primary { color: var(--color-text-primary); }
   .text-secondary { color: var(--color-text-secondary); }
   .text-muted { color: var(--color-text-muted); }
 
-  /* Animation utilities */
   .transition-fast { transition: all 150ms ease; }
   .transition-base { transition: all 200ms ease; }
 
-  /* Touch target */
   .touch-target {
     min-height: 44px;
     min-width: 44px;
@@ -155,16 +140,13 @@
     justify-content: center;
   }
 
-  /* Marquee for long track names */
   .marquee-container {
     overflow: hidden;
     white-space: nowrap;
   }
 
-  /* Image aspect ratio helpers */
   .aspect-square { aspect-ratio: 1 / 1; }
 
-  /* Truncation */
   .line-clamp-1 {
     overflow: hidden;
     display: -webkit-box;
@@ -177,4 +159,45 @@
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
   }
+
+  .eq-bar-1 {
+    transform-origin: bottom;
+    animation: cloudio-eq-1 0.72s ease-in-out infinite;
+  }
+  .eq-bar-2 {
+    transform-origin: bottom;
+    animation: cloudio-eq-2 0.56s ease-in-out infinite;
+  }
+  .eq-bar-3 {
+    transform-origin: bottom;
+    animation: cloudio-eq-3 0.84s ease-in-out infinite;
+  }
+  .eq-bar-4 {
+    transform-origin: bottom;
+    animation: cloudio-eq-4 0.64s ease-in-out infinite;
+  }
+}
+
+@keyframes cloudio-eq-1 {
+  0%, 100% { transform: scaleY(0.28); }
+  45% { transform: scaleY(1); }
+  75% { transform: scaleY(0.48); }
+}
+
+@keyframes cloudio-eq-2 {
+  0%, 100% { transform: scaleY(0.65); }
+  35% { transform: scaleY(0.24); }
+  70% { transform: scaleY(1); }
+}
+
+@keyframes cloudio-eq-3 {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(0.95); }
+  80% { transform: scaleY(0.25); }
+}
+
+@keyframes cloudio-eq-4 {
+  0%, 100% { transform: scaleY(0.55); }
+  30% { transform: scaleY(0.92); }
+  65% { transform: scaleY(0.3); }
 }

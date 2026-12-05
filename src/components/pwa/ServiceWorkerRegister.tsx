@@ -8,7 +8,6 @@ export function ServiceWorkerRegister() {
       navigator.serviceWorker
         .register("/sw.js")
         .then((reg) => {
-          // Check for worker updates periodically or on reload
           reg.onupdatefound = () => {
             const installingWorker = reg.installing;
             if (installingWorker) {
@@ -17,14 +16,12 @@ export function ServiceWorkerRegister() {
                   installingWorker.state === "installed" &&
                   navigator.serviceWorker.controller
                 ) {
-                  // New version available
                 }
               };
             }
           };
         })
         .catch(() => {
-          // Registration failed (e.g. unsupported in private browsing mode)
         });
     }
   }, []);

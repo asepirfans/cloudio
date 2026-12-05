@@ -40,35 +40,40 @@ export function PlayerControls({ size = "md" }: PlayerControlsProps) {
   };
 
   return (
-    <div className="flex items-center justify-center gap-2">
-      {/* Shuffle */}
+    <div
+      className={clsx(
+        "flex items-center w-full",
+        size === "lg" ? "justify-between px-1" : "justify-center gap-2"
+      )}
+    >
       <button
+        type="button"
         onClick={toggleShuffle}
         className={clsx(
-            "touch-target rounded-lg transition-fast",
-          shuffle ? "text-accent" : "text-muted hover:text-secondary"
+          "touch-target rounded-full transition-colors cursor-pointer active:scale-90",
+          shuffle ? "text-[#42b4ec]" : "text-white/45 hover:text-white/80"
         )}
         aria-label={shuffle ? "Shuffle on" : "Shuffle off"}
         aria-pressed={shuffle}
       >
-        <Shuffle size={iconSize} strokeWidth={1.8} aria-hidden="true" />
+        <Shuffle size={size === "lg" ? 20 : iconSize} strokeWidth={1.9} aria-hidden="true" />
       </button>
 
-      {/* Previous */}
       <button
+        type="button"
         onClick={previous}
-        className="touch-target rounded-lg transition-fast text-secondary hover:text-primary"
+        className="touch-target rounded-full transition-colors text-white/80 hover:text-white cursor-pointer active:scale-90"
         aria-label="Previous track"
       >
-        <SkipBack size={iconSize} strokeWidth={1.8} aria-hidden="true" />
+        <SkipBack size={iconSize} strokeWidth={1.9} fill="currentColor" aria-hidden="true" />
       </button>
 
-      {/* Play / Pause */}
       <button
+        type="button"
         onClick={handlePlayPause}
         className={clsx(
-          "touch-target rounded-full transition-fast flex items-center justify-center cursor-pointer touch-manipulation active:scale-95",
-          size === "lg" ? "w-14 h-14" : "w-11 h-11"
+          "rounded-full transition-transform flex items-center justify-center cursor-pointer touch-manipulation active:scale-90 shadow-lg shadow-black/35 shrink-0",
+          size === "lg" ? "w-[60px] h-[60px]" : "w-11 h-11"
         )}
         style={{ backgroundColor: "var(--color-text-primary)" }}
         aria-label={isPlaying || isLoading ? "Pause" : "Play"}
@@ -84,14 +89,16 @@ export function PlayerControls({ size = "md" }: PlayerControlsProps) {
         ) : isPlaying ? (
           <Pause
             size={playIconSize}
-            strokeWidth={2}
+            strokeWidth={0}
+            fill="currentColor"
             style={{ color: "var(--color-bg)" }}
             aria-hidden="true"
           />
         ) : (
           <Play
             size={playIconSize}
-            strokeWidth={2}
+            strokeWidth={0}
+            fill="currentColor"
             className="translate-x-0.5"
             style={{ color: "var(--color-bg)" }}
             aria-hidden="true"
@@ -99,29 +106,29 @@ export function PlayerControls({ size = "md" }: PlayerControlsProps) {
         )}
       </button>
 
-      {/* Next */}
       <button
+        type="button"
         onClick={next}
-        className="touch-target rounded-lg transition-fast text-secondary hover:text-primary"
+        className="touch-target rounded-full transition-colors text-white/80 hover:text-white cursor-pointer active:scale-90"
         aria-label="Next track"
       >
-        <SkipForward size={iconSize} strokeWidth={1.8} aria-hidden="true" />
+        <SkipForward size={iconSize} strokeWidth={1.9} fill="currentColor" aria-hidden="true" />
       </button>
 
-      {/* Repeat */}
       <button
+        type="button"
         onClick={() => setRepeatMode(nextRepeatMode(repeatMode))}
         className={clsx(
-          "touch-target rounded-lg transition-fast",
-          repeatMode !== "off" ? "text-accent" : "text-muted hover:text-secondary"
+          "touch-target rounded-full transition-colors cursor-pointer active:scale-90",
+          repeatMode !== "off" ? "text-[#42b4ec]" : "text-white/45 hover:text-white/80"
         )}
         aria-label={`Repeat mode: ${repeatMode}`}
         aria-pressed={repeatMode !== "off"}
       >
         {repeatMode === "track" ? (
-          <Repeat1 size={iconSize} strokeWidth={1.8} aria-hidden="true" />
+          <Repeat1 size={size === "lg" ? 20 : iconSize} strokeWidth={1.9} aria-hidden="true" />
         ) : (
-          <Repeat size={iconSize} strokeWidth={1.8} aria-hidden="true" />
+          <Repeat size={size === "lg" ? 20 : iconSize} strokeWidth={1.9} aria-hidden="true" />
         )}
       </button>
     </div>

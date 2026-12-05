@@ -6,9 +6,9 @@ import { Home, Search, Library } from "lucide-react";
 import { clsx } from "clsx";
 
 const NAV_ITEMS = [
-  { href: "/", label: "Home", icon: Home },
-  { href: "/search", label: "Search", icon: Search },
-  { href: "/library", label: "Library", icon: Library },
+  { href: "/", label: "Beranda", icon: Home },
+  { href: "/search", label: "Cari", icon: Search },
+  { href: "/library", label: "Koleksi", icon: Library },
 ] as const;
 
 export function BottomNav() {
@@ -16,15 +16,13 @@ export function BottomNav() {
 
   return (
     <nav
-      className="fixed bottom-0 left-0 right-0 z-40 border-t bg-surface md:hidden"
+      className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/[0.07] bg-[#101012]/90 backdrop-blur-xl md:hidden"
       style={{
-        borderColor: "var(--color-border)",
-        backgroundColor: "var(--color-surface)",
         paddingBottom: "env(safe-area-inset-bottom)",
       }}
-      aria-label="Main navigation"
+      aria-label="Navigasi utama"
     >
-      <ul className="flex items-center justify-around h-14">
+      <ul className="flex items-center justify-around h-[58px] px-2">
         {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
           const isActive =
             href === "/" ? pathname === "/" : pathname.startsWith(href);
@@ -34,21 +32,28 @@ export function BottomNav() {
               <Link
                 href={href}
                 className={clsx(
-                  "flex flex-col items-center justify-center gap-0.5 h-14 w-full transition-fast",
-                  "text-xs font-medium",
-                  isActive
-                    ? "text-accent"
-                    : "text-muted hover:text-secondary"
+                  "flex flex-col items-center justify-center gap-1 h-[58px] w-full transition-colors active:scale-95 touch-manipulation",
+                  isActive ? "text-[#f4f2ee]" : "text-[#7a7874] hover:text-[#b4b1ac]"
                 )}
                 aria-label={label}
                 aria-current={isActive ? "page" : undefined}
               >
-                <Icon
-                  size={22}
-                  strokeWidth={isActive ? 2.2 : 1.8}
-                  aria-hidden="true"
-                />
-                <span>{label}</span>
+                <span
+                  className={clsx(
+                    "flex items-center justify-center w-11 h-7 rounded-full transition-colors",
+                    isActive ? "bg-white/[0.09]" : "bg-transparent"
+                  )}
+                >
+                  <Icon
+                    size={20}
+                    strokeWidth={isActive ? 2.3 : 1.8}
+                    className={isActive ? "text-[#42b4ec]" : undefined}
+                    aria-hidden="true"
+                  />
+                </span>
+                <span className="text-[10px] font-semibold tracking-tight leading-none">
+                  {label}
+                </span>
               </Link>
             </li>
           );

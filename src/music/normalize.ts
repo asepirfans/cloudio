@@ -1,6 +1,5 @@
 import type { Track, Artist, MusicProviderName } from "@/types/music";
 
-// Audius raw track from API
 interface AudiusTrack {
   id: string;
   title: string;
@@ -73,7 +72,6 @@ export function normalizeAudiusUser(raw: AudiusUser): Artist {
   };
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function normalizeYouTubeMusicTrack(raw: any): Track {
   const artists = Array.isArray(raw.artists)
     ? raw.artists.map((a: { name: string }) => a.name).filter(Boolean).join(", ")
@@ -91,7 +89,6 @@ export function normalizeYouTubeMusicTrack(raw: any): Track {
     artworkUrl = `https:${artworkUrl}`;
   }
 
-  // Upgrade Google/YouTube image resolution from tiny thumb (w60-h60) to high-res (w544-h544)
   if (artworkUrl && artworkUrl.includes("googleusercontent.com")) {
     artworkUrl = artworkUrl.replace(/=w\d+-h\d+/, "=w544-h544");
   }

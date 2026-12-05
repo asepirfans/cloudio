@@ -23,10 +23,9 @@ import {
 import { usePlayerStore } from "@/stores/player-store";
 import { playTrackDirectly } from "@/player/audio-engine";
 import { useOfflineStorage } from "@/hooks/useOfflineStorage";
-import { getOfflineTrackBlob } from "@/services/offline-storage";
+import { downloadTrackAsMp3 } from "@/services/mp3-export";
 import { usePlaylistStore, type Playlist } from "@/stores/playlist-store";
 import type { Track } from "@/types/music";
-import { getDirectStreamUrl } from "@/audio/preload";
 
 interface TrackActionsModalProps {
   track: Track | null;
@@ -55,7 +54,6 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
     setMounted(true);
   }, []);
 
-  // Reset view to actions when reopened
   useEffect(() => {
     if (isOpen) {
       setCurrentView("actions");
@@ -102,7 +100,6 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
         showQueueToast("Gagal menghapus lagu dari offline", track.title);
       }
     } else {
-      // Immediate feedback and close modal so user is not blocked
       showQueueToast("Mengunduh lagu ke bucket offline...", track.title);
       onClose();
       try {
@@ -117,73 +114,21 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
 
   const handleDownloadFile = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    showQueueToast("Menyiapkan file audio...", track.title);
+    showQueueToast("Mengunduh & menyiapkan MP3...", track.title);
     onClose();
 
+    let notifiedEncoding = false;
     try {
-      const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024;
-      const SAFE_AUDIO_MIME_REGEX = /^(?:audio\/[a-z0-9.+-]+|video\/mp4|application\/octet-stream)$/;
-      const sanitizeFilename = (raw: string) =>
-        raw
-          .replace(/[\u0000-\u001f\u007f/\\<>:"|?*]+/g, " ")
-          .replace(/^\.+/, "")
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 120) || "cloudio-track";
-
-      let blob = await getOfflineTrackBlob(track.id);
-      if (!blob) {
-        const downloadUrl = await getDirectStreamUrl(track);
-        const res = await fetch(downloadUrl, {
-          headers: { Range: "bytes=0-" },
-          cache: "no-store",
-          signal: AbortSignal.timeout(60000),
-        });
-        if (!res.ok && res.status !== 206) {
-          await res.body?.cancel();
-          throw new Error(`Download HTTP ${res.status}`);
+      await downloadTrackAsMp3(track, ({ stage }) => {
+        if (stage === "encoding" && !notifiedEncoding) {
+          notifiedEncoding = true;
+          showQueueToast("Mengonversi ke MP3 (192 kbps)...", track.title);
         }
-        const rawMime = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-        if (rawMime && !SAFE_AUDIO_MIME_REGEX.test(rawMime)) {
-          await res.body?.cancel();
-          throw new Error("Invalid audio content type");
-        }
-        const contentLength = Number(res.headers.get("content-length")) || 0;
-        if (contentLength > MAX_DOWNLOAD_BYTES) {
-          await res.body?.cancel();
-          throw new Error("Audio file too large");
-        }
-        const rawBlob = await res.blob();
-        if (rawBlob.size === 0 || rawBlob.size > MAX_DOWNLOAD_BYTES) {
-          throw new Error("Invalid audio download size");
-        }
-        blob = new Blob([rawBlob], { type: rawMime || "audio/mp4" });
-      }
-
-      const mime = (blob.type || "").split(";")[0].trim().toLowerCase();
-      const safeMime = SAFE_AUDIO_MIME_REGEX.test(mime) ? mime : "audio/mp4";
-      const safeBlob = blob.type === safeMime ? blob : new Blob([blob], { type: safeMime });
-      let ext = "m4a";
-      if (safeMime.includes("webm")) {
-        ext = "webm";
-      } else if (safeMime.includes("ogg") || safeMime.includes("opus")) {
-        ext = "opus";
-      } else if (safeMime.includes("mp3") || safeMime.includes("mpeg")) {
-        ext = "mp3";
-      }
-
-      const objectUrl = URL.createObjectURL(safeBlob);
-      const a = document.createElement("a");
-      a.href = objectUrl;
-      a.download = `${sanitizeFilename(`${track.artist} - ${track.title}`)}.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 15000);
-      showQueueToast("File audio siap diunduh", track.title);
+      });
+      showQueueToast("File MP3 siap diunduh", track.title);
     } catch (err) {
-      console.error("[handleDownloadFile] error:", err);
-      showQueueToast("Gagal mengunduh file audio", track.title);
+      console.error("[handleDownloadFile] MP3 export error:", err);
+      showQueueToast("Gagal mengunduh file MP3", track.title);
     }
   };
 
@@ -195,7 +140,6 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
 
     let shared = false;
 
-    // 1. Try Web Share API (native share sheet on mobile / secure context)
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
         await navigator.share({
@@ -205,7 +149,6 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
         });
         shared = true;
       } catch (err: any) {
-        // If user explicitly cancelled/dismissed native sheet, do not copy to clipboard
         if (err?.name === "AbortError") {
           onClose();
           return;
@@ -213,11 +156,9 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
       }
     }
 
-    // 2. If Web Share was not used or unavailable (e.g. desktop, HTTP over LAN), copy to clipboard
     if (!shared) {
       let copied = false;
 
-      // Modern Clipboard API
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
         try {
           await navigator.clipboard.writeText(shareUrl);
@@ -225,7 +166,6 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
         } catch {}
       }
 
-      // Legacy fallback for non-secure HTTP (e.g. 192.168.x.x network testing)
       if (!copied && typeof document !== "undefined") {
         try {
           const textarea = document.createElement("textarea");
@@ -248,7 +188,6 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
     onClose();
   };
 
-  // Playlist handlers
   const handleSelectPlaylist = (playlist: Playlist, e: React.MouseEvent) => {
     e.stopPropagation();
     const added = addTrackToPlaylist(playlist.id, track);
@@ -291,10 +230,8 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* VIEW 1: ACTIONS MENU */}
         {currentView === "actions" && (
           <>
-            {/* Header Track Info */}
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <div className="flex items-center gap-3 min-w-0 pr-2">
                 <div className="w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-white/10 relative">
@@ -332,7 +269,6 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
               </button>
             </div>
 
-            {/* Action List */}
             <div className="py-2 space-y-1">
               <button
                 onClick={handlePlayNow}
@@ -369,7 +305,6 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
                 <div className="text-sm font-medium">Simpan ke Playlist...</div>
               </button>
 
-              {/* Offline Bucket action */}
               <button
                 onClick={handleToggleOffline}
                 disabled={isDownloading}
@@ -396,13 +331,17 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
                 )}
               </button>
 
-              {/* Direct audio download */}
               <button
                 onClick={handleDownloadFile}
-                className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-white/10 text-white transition-fast text-left cursor-pointer"
+                className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl hover:bg-white/10 text-white transition-fast text-left cursor-pointer"
               >
-                <ArrowDownToLine size={18} className="text-white/70 shrink-0" />
-                <div className="text-sm font-medium">Unduh File Audio (.m4a)</div>
+                <div className="flex items-center gap-3.5">
+                  <ArrowDownToLine size={18} className="text-sky-400 shrink-0" />
+                  <div className="text-sm font-medium">Unduh MP3</div>
+                </div>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-400/25">
+                  .mp3
+                </span>
               </button>
 
               <button
@@ -416,10 +355,8 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
           </>
         )}
 
-        {/* VIEW 2: PLAYLIST PICKER (Seamless internal navigation) */}
         {currentView === "playlist_picker" && (
           <div className="flex flex-col flex-1 min-h-0 animate-in fade-in duration-150">
-            {/* Header */}
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <button
                 onClick={(e) => {
@@ -443,7 +380,6 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
               </button>
             </div>
 
-            {/* Create Playlist Form or Button */}
             {isCreatingPlaylist ? (
               <form onSubmit={handleCreatePlaylistSubmit} className="pt-3 pb-1">
                 <div className="flex gap-2">
@@ -490,7 +426,6 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
               </button>
             )}
 
-            {/* Playlists List */}
             <div className="mt-3 overflow-y-auto space-y-1 flex-1 pr-1 max-h-[260px]">
               {playlists.length === 0 ? (
                 <div className="py-8 text-center text-white/40 text-xs">

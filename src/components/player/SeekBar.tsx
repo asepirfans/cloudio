@@ -90,7 +90,6 @@ export function SeekBar({
             />
           </div>
 
-          {/* Thumb — visible on desktop hover */}
           <div
             className="absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full opacity-0 group-hover:opacity-100 transition-fast"
             style={{
@@ -113,7 +112,6 @@ export function SeekBar({
   if (spotifyStyle) {
     return (
       <div className="w-full px-0.5 select-none">
-        {/* Track bar touch container */}
         <div
           role="slider"
           aria-label="Track position"
@@ -128,15 +126,12 @@ export function SeekBar({
           className="relative w-full cursor-pointer py-3 flex items-center"
           style={{ touchAction: "none" }}
         >
-          {/* Track Rail Container (4px height) */}
           <div className="relative w-full h-1 bg-white/20 rounded-full">
-            {/* Filled progress */}
             <div
               className="h-full bg-white rounded-full transition-none"
               style={{ width: `${progress}%` }}
             />
 
-            {/* White Thumb - Exactly centered on the 4px rail */}
             <div
               className="absolute top-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-md pointer-events-none -translate-x-1/2 -translate-y-1/2"
               style={{
@@ -146,7 +141,6 @@ export function SeekBar({
           </div>
         </div>
 
-        {/* Time labels */}
         <div className="flex justify-between -mt-1 px-0.5">
           <span className="text-[11px] font-medium text-white/50 tracking-tight select-none">
             {formatTime(displayCurrentTime)}
@@ -163,7 +157,6 @@ export function SeekBar({
 
   return (
     <div className={compact ? "w-full" : "w-full px-1"}>
-      {/* Track bar */}
       <div
         role="slider"
         aria-label="Track position"
@@ -191,7 +184,6 @@ export function SeekBar({
           />
         </div>
 
-        {/* Thumb — visible on desktop hover */}
         {!compact && (
           <div
             className="absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full opacity-0 group-hover:opacity-100 transition-fast"
@@ -204,7 +196,6 @@ export function SeekBar({
         )}
       </div>
 
-      {/* Time labels */}
       {!compact && (
         <div className="flex justify-between mt-1">
           <span className="text-xs" style={{ color: "var(--color-text-muted)" }}>
