@@ -1,4 +1,4 @@
-const CACHE_NAME = "cloudio-v10";
+const CACHE_NAME = "cloudio-v11";
 
 const PRECACHE_ASSETS = [
   "/",
@@ -7,8 +7,10 @@ const PRECACHE_ASSETS = [
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/logo-horizontal.png",
-  "/logo.png"
+  "/logo.png",
 ];
+
+const MEDIA_PATH_REGEX = /\.(?:mp3|m4a|mp4|wav|ogg|aac|flac|webm)$/i;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -16,8 +18,7 @@ self.addEventListener("install", (event) => {
       .open(CACHE_NAME)
       .then((cache) => cache.addAll(PRECACHE_ASSETS))
       .then(() => self.skipWaiting())
-      .catch(() => {
-      })
+      .catch(() => {})
   );
 });
 
@@ -43,17 +44,27 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  if (
+    request.headers.has("range") ||
+    request.destination === "audio" ||
+    request.destination === "video" ||
+    request.headers.get("RSC") === "1"
+  ) {
+    return;
+  }
+
   const url = new URL(request.url);
 
   if (url.origin !== self.location.origin) {
     return;
   }
 
-  if (url.pathname.startsWith("/stream-vault/")) {
-    return;
-  }
-
-  if (url.pathname.startsWith("/api/")) {
+  if (
+    url.pathname.startsWith("/stream-vault/") ||
+    url.pathname.startsWith("/api/") ||
+    url.searchParams.has("_rsc") ||
+    MEDIA_PATH_REGEX.test(url.pathname)
+  ) {
     return;
   }
 
@@ -76,7 +87,7 @@ self.addEventListener("fetch", (event) => {
           if (cachedHome) return cachedHome;
           return new Response("Offline - Cloudio", {
             status: 503,
-            headers: { "Content-Type": "text/plain" }
+            headers: { "Content-Type": "text/plain" },
           });
         })
     );
@@ -86,23 +97,24 @@ self.addEventListener("fetch", (event) => {
   if (
     url.pathname.startsWith("/_next/static/") ||
     url.pathname.startsWith("/icons/") ||
-    url.pathname.endsWith(".css") ||
-    url.pathname.endsWith(".js") ||
-    url.pathname.endsWith(".png") ||
-    url.pathname.endsWith(".svg") ||
-    url.pathname.endsWith(".ico")
+    url.pathname === "/manifest.webmanifest" ||
+    url.pathname === "/favicon.ico" ||
+    url.pathname === "/apple-touch-icon.png" ||
+    url.pathname === "/logo.png" ||
+    url.pathname === "/logo-horizontal.png"
   ) {
     event.respondWith(
       caches.match(request).then((cachedResponse) => {
         if (cachedResponse) {
-          fetch(request)
-            .then((networkResponse) => {
-              if (networkResponse && networkResponse.status === 200) {
-                caches.open(CACHE_NAME).then((cache) => cache.put(request, networkResponse));
-              }
-            })
-            .catch(() => {
-            });
+          if (!url.pathname.startsWith("/_next/static/")) {
+            fetch(request)
+              .then((networkResponse) => {
+                if (networkResponse && networkResponse.status === 200) {
+                  caches.open(CACHE_NAME).then((cache) => cache.put(request, networkResponse));
+                }
+              })
+              .catch(() => {});
+          }
           return cachedResponse;
         }
 
@@ -114,15 +126,8 @@ self.addEventListener("fetch", (event) => {
             }
             return networkResponse;
           })
-          .catch(() => {
-            return new Response("", { status: 404 });
-          });
+          .catch(() => new Response("", { status: 404 }));
       })
     );
-    return;
   }
-
-  event.respondWith(
-    fetch(request).catch(() => caches.match(request))
-  );
 });

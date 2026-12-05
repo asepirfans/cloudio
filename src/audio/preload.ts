@@ -93,6 +93,15 @@ export function hasPreparedBlob(id: string): boolean {
   return preparedBlobs.has(id);
 }
 
+export function evictPreparedBlob(id: string) {
+  revokeBlob(id);
+  blobSkipped.add(id);
+}
+
+export function evictPreparedRemoteUrl(id: string) {
+  preparedUrls.delete(id);
+}
+
 export function getPreparedRemoteUrl(id: string): string | null {
   const prepared = preparedUrls.get(id);
   if (!prepared || Date.now() >= prepared.expiresAt) {

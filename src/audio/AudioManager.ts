@@ -1,6 +1,6 @@
 import type { Track, RepeatMode } from "@/types/music";
 import { QueueManager } from "./queue";
-import { prewarmNextTrack, prewarmTrackMetadata, retainPreparedTracks, getPreparedTrackUrl, getResolvedDuration, rememberResolvedDuration } from "./preload";
+import { prewarmNextTrack, prewarmTrackMetadata, retainPreparedTracks, getPreparedTrackUrl, getPreparedRemoteUrl, evictPreparedBlob, evictPreparedRemoteUrl, getResolvedDuration, rememberResolvedDuration } from "./preload";
 import {
   setupMediaSession,
   updateMediaMetadata,
@@ -11,10 +11,14 @@ import { audioLogger } from "./logger";
 import { getSyncOfflineTrackUrl } from "@/services/offline-storage";
 import { recordTrackPlay, recordTrackComplete, recordTrackSkip } from "@/services/taste-profile";
 
-const STREAM_WAIT_MS = 40000;
-const STALLED_WAIT_MS = 12000;
+const STREAM_WAIT_MS = 30000;
+const BLOB_START_WAIT_MS = 6000;
+const STALLED_WAIT_MS = 10000;
+const ACTIVE_STALL_WAIT_MS = 10000;
+const FOREGROUND_PROGRESS_WAIT_MS = 3500;
 const REMOTE_PROGRESS_WAIT_MS = 5000;
 const REMOTE_NAVIGATION_COOLDOWN_MS = 450;
+const MAX_RECOVERY_ATTEMPTS = 2;
 const MAX_FAILED_TRACKS = 3;
 const RESUME_STORAGE_KEY = "cloudbeats_playback_resume";
 const BLOB_PRELOAD_ELAPSED_SEC = 15;
@@ -93,6 +97,7 @@ export class AudioManager {
   private hasRecordedListen = false;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private remoteProgressTimer: ReturnType<typeof setTimeout> | null = null;
+  private foregroundProgressTimer: ReturnType<typeof setTimeout> | null = null;
   private recoveryAttempts = 0;
   private recommendationRequest: AbortController | null = null;
   private lastPrewarmTime = 0;
@@ -137,14 +142,16 @@ export class AudioManager {
         el.setAttribute("playsinline", "true");
         el.setAttribute("webkit-playsinline", "true");
         el.setAttribute("x-webkit-airplay", "allow");
-        el.style.display = "none";
+        el.style.cssText = "position:fixed;width:0;height:0;opacity:0;pointer-events:none;";
         el.setAttribute("aria-hidden", "true");
         this.audio = el as unknown as HTMLAudioElement;
       } else if (typeof document !== "undefined" && typeof document.createElement === "function") {
         const el = document.createElement("audio");
         el.preload = "auto";
+        el.setAttribute("playsinline", "true");
+        el.setAttribute("webkit-playsinline", "true");
         el.setAttribute("x-webkit-airplay", "allow");
-        el.style.display = "none";
+        el.style.cssText = "position:fixed;width:0;height:0;opacity:0;pointer-events:none;";
         el.setAttribute("aria-hidden", "true");
         this.audio = el;
       } else {
@@ -191,7 +198,7 @@ export class AudioManager {
 
   private attachToDOM() {
     if (typeof document !== "undefined" && document.body && !document.body.contains(this.audio)) {
-      this.audio.style.display = "none";
+      this.audio.style.cssText = "position:fixed;width:0;height:0;opacity:0;pointer-events:none;";
       this.audio.setAttribute("aria-hidden", "true");
       document.body.appendChild(this.audio);
     }
@@ -312,7 +319,10 @@ export class AudioManager {
       this.syncStore({ isBuffering: true, isPlaying: false, status: "BUFFERING" });
       this.keepMediaSessionActive();
       setMediaSessionPosition(this.audio.currentTime, this.getEffectiveDuration(), 1);
-      this.scheduleRecovery(this.hasStartedCurrentTrack ? STALLED_WAIT_MS : STREAM_WAIT_MS);
+      const isBlob = this.audio.src.startsWith("blob:");
+      this.scheduleRecovery(
+        isBlob ? BLOB_START_WAIT_MS : (this.hasStartedCurrentTrack ? STALLED_WAIT_MS : STREAM_WAIT_MS)
+      );
     });
 
     this.audio.addEventListener("loadedmetadata", () => {
@@ -332,7 +342,10 @@ export class AudioManager {
     this.audio.addEventListener("stalled", () => {
       this.trace("media.stalled");
       if (this.shouldBePlaying) this.keepMediaSessionActive();
-      this.scheduleRecovery(this.hasStartedCurrentTrack ? STALLED_WAIT_MS : STREAM_WAIT_MS);
+      const isBlob = this.audio.src.startsWith("blob:");
+      this.scheduleRecovery(
+        isBlob ? BLOB_START_WAIT_MS : (this.hasStartedCurrentTrack ? STALLED_WAIT_MS : STREAM_WAIT_MS)
+      );
     });
 
     this.audio.addEventListener("ended", () => {
@@ -370,10 +383,28 @@ export class AudioManager {
   private bindLifecycleEvents() {
     window.addEventListener("beforeunload", () => this.saveResumeState(true));
     window.addEventListener("pagehide", () => this.saveResumeState(true));
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted || this.shouldBePlaying) {
+        this.reconcileBackgroundState();
+      }
+    });
+    window.addEventListener("focus", () => {
+      if (this.shouldBePlaying) {
+        this.reconcileBackgroundState();
+      }
+    });
+    window.addEventListener("online", () => {
+      if (this.shouldBePlaying && this.currentTrack && (this.audio.paused || this.audio.readyState < 3 || this.audio.error)) {
+        this.trace("network.online-recover");
+        this.recoveryAttempts = 0;
+        this.recoverPlayback();
+      }
+    });
 
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") {
         audioLogger.log("visibility = hidden");
+        this.clearForegroundProgressTimer();
         this.saveResumeState(true);
         if (this.shouldBePlaying && this.currentTrack) {
           this.hasTriggeredNextBlob = true;
@@ -486,6 +517,7 @@ export class AudioManager {
     this.trace("control.pause");
     this.clearEndTimer();
     this.clearRemoteProgressTimer();
+    this.clearForegroundProgressTimer();
     this.shouldBePlaying = false;
     this.audio.loop = false;
     this.playRequest++;
@@ -633,6 +665,7 @@ export class AudioManager {
 
     this.audio.loop = false;
     this.clearRemoteProgressTimer();
+    this.clearForegroundProgressTimer();
     const track = this.currentTrack;
     this.clearEndTimer();
     this.durationRequest?.abort();
@@ -673,12 +706,17 @@ export class AudioManager {
 
     const streamUrl = this.getStreamUrl(track, forceRefresh);
     this.isTransitioning = true;
-    try { this.audio.src = streamUrl; } finally { this.isTransitioning = false; }
-    this.trace("track.load", { forceRefresh });
+    try {
+      this.audio.src = streamUrl;
+      this.audio.load();
+    } finally {
+      this.isTransitioning = false;
+    }
+    this.trace("track.load", { forceRefresh, isBlob: streamUrl.startsWith("blob:") });
     void this.resolveCurrentDuration();
 
     this.requestPlay();
-    this.scheduleRecovery();
+    this.scheduleRecovery(streamUrl.startsWith("blob:") ? BLOB_START_WAIT_MS : STREAM_WAIT_MS);
     this.prepareNextTrack();
   }
 
@@ -705,9 +743,15 @@ export class AudioManager {
         this.prepareNextTrack();
       }).catch((error) => {
         if (generation !== this.playbackGeneration || request !== this.playRequest || !this.shouldBePlaying) return;
-        this.trace("play.rejected", { name: error?.name || "Error" });
+        const name = error?.name || "Error";
+        this.trace("play.rejected", { name });
+        if (name === "NotAllowedError" && typeof document !== "undefined" && document.visibilityState === "visible") {
+          this.syncStore({ isPlaying: false, isBuffering: false, status: "PAUSED" });
+          setMediaSessionPlaybackState("paused");
+          return;
+        }
         this.syncStore({ isPlaying: false, isBuffering: true, status: "BUFFERING" });
-        this.scheduleRecovery();
+        this.scheduleRecovery(this.audio.src.startsWith("blob:") ? BLOB_START_WAIT_MS : STALLED_WAIT_MS);
       });
     } catch (error) {
       audioLogger.warn("play.exception", error);
@@ -929,6 +973,9 @@ export class AudioManager {
         isPlaying: true,
         status: "PLAYING",
       });
+      if (this.shouldBePlaying) {
+        this.scheduleForegroundProgressCheck();
+      }
       return;
     }
 
@@ -973,6 +1020,26 @@ export class AudioManager {
     this.remoteProgressTimer = null;
   }
 
+  private clearForegroundProgressTimer() {
+    if (this.foregroundProgressTimer !== null) clearTimeout(this.foregroundProgressTimer);
+    this.foregroundProgressTimer = null;
+  }
+
+  private scheduleForegroundProgressCheck() {
+    this.clearForegroundProgressTimer();
+    if (!this.shouldBePlaying || !this.currentTrack || this.audio.seeking) return;
+    const generation = this.playbackGeneration;
+    const snapshot = this.audio.currentTime;
+    this.foregroundProgressTimer = setTimeout(() => {
+      this.foregroundProgressTimer = null;
+      if (generation !== this.playbackGeneration || !this.shouldBePlaying || this.audio.seeking) return;
+      if (Math.abs(this.audio.currentTime - snapshot) >= 0.05) return;
+      if (this.checkTrackBoundary("foreground-watchdog")) return;
+      this.trace("foreground.progress-stuck", { position: snapshot });
+      this.recoverPlayback();
+    }, FOREGROUND_PROGRESS_WAIT_MS);
+  }
+
   private scheduleRemoteProgressCheck() {
     this.clearRemoteProgressTimer();
     if (!this.shouldBePlaying || !this.currentTrack) return;
@@ -1007,9 +1074,10 @@ export class AudioManager {
   private recoverPlayback() {
     if (!this.currentTrack || !this.shouldBePlaying || (this.audio.src && this.audio.src.startsWith("data:audio"))) return;
     this.clearRecoveryTimer();
+    this.clearForegroundProgressTimer();
     if (this.checkTrackBoundary("recovery")) return;
-    this.trace("recovery.start", { attempt: this.recoveryAttempts });
-    if (this.recoveryAttempts >= 1) {
+    this.trace("recovery.start", { attempt: this.recoveryAttempts, srcIsBlob: this.audio.src.startsWith("blob:") });
+    if (this.recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) {
       this.consecutiveFailures++;
       this.trace("recovery.exhausted", { failures: this.consecutiveFailures });
       const next = this.queue.getNextTrack();
@@ -1027,23 +1095,44 @@ export class AudioManager {
     }
     this.recoveryAttempts++;
     const position = this.audio.currentTime;
+    const wasBlob = this.audio.src.startsWith("blob:");
     this.playRequest++;
     this.pendingSeekTime = Number.isFinite(position) && position > 0 ? position : null;
     this.hasStartedCurrentTrack = false;
     this.clearEndTimer();
+
+    if (wasBlob) {
+      evictPreparedBlob(this.currentTrack.id);
+    }
+    if (this.recoveryAttempts >= 2) {
+      evictPreparedBlob(this.currentTrack.id);
+      evictPreparedRemoteUrl(this.currentTrack.id);
+    }
+
     const offlineUrl = getSyncOfflineTrackUrl(this.currentTrack.id);
-    const candidatePrepared = !this.audio.error && this.recoveryAttempts === 1 ? getPreparedTrackUrl(this.currentTrack.id) : null;
-    const preparedUrl = candidatePrepared && (candidatePrepared.startsWith("blob:") || candidatePrepared !== this.audio.src)
-      ? candidatePrepared
-      : null;
-    const targetUrl = offlineUrl || preparedUrl || this.getStreamUrl(this.currentTrack, true);
-    this.audio.src = targetUrl;
+    let targetUrl: string;
+    if (offlineUrl && offlineUrl !== this.audio.src) {
+      targetUrl = offlineUrl;
+    } else if (wasBlob && this.recoveryAttempts === 1) {
+      targetUrl = getPreparedRemoteUrl(this.currentTrack.id) || this.getStreamUrl(this.currentTrack, true);
+    } else {
+      evictPreparedRemoteUrl(this.currentTrack.id);
+      targetUrl = this.getStreamUrl(this.currentTrack, true);
+    }
+
+    this.isTransitioning = true;
+    try {
+      this.audio.src = targetUrl;
+      this.audio.load();
+    } finally {
+      this.isTransitioning = false;
+    }
     this.resetProgressObservation();
     this.syncStore({ isPlaying: false, isBuffering: true, status: "BUFFERING" });
     this.keepMediaSessionActive();
     this.requestPlay();
-    this.scheduleRecovery();
-    if (offlineUrl || preparedUrl) this.scheduleRemoteProgressCheck();
+    this.scheduleRecovery(targetUrl.startsWith("blob:") ? BLOB_START_WAIT_MS : STREAM_WAIT_MS);
+    if (offlineUrl && targetUrl === offlineUrl) this.scheduleRemoteProgressCheck();
   }
 
   private async resolveCurrentDuration() {
@@ -1121,7 +1210,7 @@ export class AudioManager {
       this.endTimer = null;
       if (generation !== this.playbackGeneration) return;
       if (this.checkTrackBoundary("timer")) return;
-      if (this.observeProgress() >= STREAM_WAIT_MS) {
+      if (this.observeProgress() >= ACTIVE_STALL_WAIT_MS) {
         this.recoverPlayback();
         return;
       }
@@ -1263,7 +1352,7 @@ export class AudioManager {
 
     const parts = track.id.split(":");
     const providerTrackId = parts.length > 1 ? parts.slice(1).join(":") : track.id;
-    return `/stream-vault/stream?id=${encodeURIComponent(providerTrackId)}${forceRefresh ? "&refresh=1" : ""}`;
+    return `/stream-vault/stream?id=${encodeURIComponent(providerTrackId)}${forceRefresh ? `&refresh=1&_r=${Date.now()}` : ""}`;
   }
 }
 
