@@ -1,37 +1,75 @@
 "use client";
 
 import { useRef, useState, useEffect, useCallback } from "react";
-import { Search, X, Loader2, Clock, Trash2 } from "lucide-react";
+import Image from "next/image";
+import Link from "next/link";
+import { Search, X, Loader2, Clock, Trash2, Play, Mic2, Disc } from "lucide-react";
 import { useSearch } from "@/features/search/useSearch";
 import { TrackRow } from "@/components/track/TrackRow";
 import { ArtistCard } from "@/components/artist/ArtistCard";
 import { AlbumCard } from "@/components/album/AlbumCard";
+import { playTrackDirectly } from "@/player/audio-engine";
+import { usePlayerStore } from "@/stores/player-store";
+import type { Track, Artist, Album } from "@/types/music";
 
-const SEARCH_HISTORY_KEY = "cloudbeats_search_history";
-const MAX_HISTORY_ITEMS = 8;
+const LEGACY_SEARCH_HISTORY_KEY = "cloudbeats_search_history";
+const SEARCH_HISTORY_KEY = "cloudbeats_search_history_v2";
+const MAX_HISTORY_ITEMS = 12;
+
+type SearchHistoryItem =
+  | { type: "track"; track: Track }
+  | { type: "artist"; artist: Artist }
+  | { type: "album"; album: Album };
+
+function getHistoryItemKey(item: SearchHistoryItem): string {
+  if (item.type === "track") return `track:${item.track.id}`;
+  if (item.type === "artist") return `artist:${item.artist.id}`;
+  return `album:${item.album.id}`;
+}
+
+function isValidHistoryItem(raw: unknown): raw is SearchHistoryItem {
+  if (!raw || typeof raw !== "object") return false;
+  const item = raw as Record<string, unknown>;
+  if (item.type === "track") {
+    const t = item.track as Record<string, unknown> | undefined;
+    return Boolean(t && typeof t.id === "string" && typeof t.title === "string" && typeof t.artist === "string");
+  }
+  if (item.type === "artist") {
+    const a = item.artist as Record<string, unknown> | undefined;
+    return Boolean(a && typeof a.id === "string" && typeof a.name === "string");
+  }
+  if (item.type === "album") {
+    const a = item.album as Record<string, unknown> | undefined;
+    return Boolean(a && typeof a.id === "string" && typeof a.title === "string");
+  }
+  return false;
+}
 
 export function SearchClient() {
   const { query, setQuery, results, loading, error } = useSearch();
+  const { currentTrack, isPlaying } = usePlayerStore();
   const inputRef = useRef<HTMLInputElement>(null);
-  const [history, setHistory] = useState<string[]>([]);
+  const [history, setHistory] = useState<SearchHistoryItem[]>([]);
 
   useEffect(() => {
     try {
+      // Remove legacy keyword-only history so partial typed words do not linger
+      localStorage.removeItem(LEGACY_SEARCH_HISTORY_KEY);
       const stored = localStorage.getItem(SEARCH_HISTORY_KEY);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) setHistory(parsed);
+        if (Array.isArray(parsed)) {
+          setHistory(parsed.filter(isValidHistoryItem).slice(0, MAX_HISTORY_ITEMS));
+        }
       }
     } catch {}
   }, []);
 
-  const saveToHistory = useCallback((term: string) => {
-    const trimmed = term.trim();
-    if (!trimmed || trimmed.length < 2) return;
-
+  const saveItemToHistory = useCallback((item: SearchHistoryItem) => {
+    const key = getHistoryItemKey(item);
     setHistory((prev) => {
-      const filtered = prev.filter((item) => item.toLowerCase() !== trimmed.toLowerCase());
-      const next = [trimmed, ...filtered].slice(0, MAX_HISTORY_ITEMS);
+      const filtered = prev.filter((existing) => getHistoryItemKey(existing) !== key);
+      const next = [item, ...filtered].slice(0, MAX_HISTORY_ITEMS);
       try {
         localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
       } catch {}
@@ -39,10 +77,32 @@ export function SearchClient() {
     });
   }, []);
 
-  const removeFromHistory = useCallback((term: string, e?: React.MouseEvent) => {
+  const handleSelectTrack = useCallback(
+    (track: Track) => {
+      saveItemToHistory({ type: "track", track });
+    },
+    [saveItemToHistory]
+  );
+
+  const handleSelectArtist = useCallback(
+    (artist: Artist) => {
+      saveItemToHistory({ type: "artist", artist });
+    },
+    [saveItemToHistory]
+  );
+
+  const handleSelectAlbum = useCallback(
+    (album: Album) => {
+      saveItemToHistory({ type: "album", album });
+    },
+    [saveItemToHistory]
+  );
+
+  const removeFromHistory = useCallback((key: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
+    e?.preventDefault();
     setHistory((prev) => {
-      const next = prev.filter((item) => item !== term);
+      const next = prev.filter((item) => getHistoryItemKey(item) !== key);
       try {
         localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
       } catch {}
@@ -57,12 +117,6 @@ export function SearchClient() {
     } catch {}
   }, []);
 
-  const handleSelectHistoryItem = (term: string) => {
-    setQuery(term);
-    saveToHistory(term);
-    inputRef.current?.focus();
-  };
-
   const hasArtists = Boolean(results.artists && results.artists.length > 0);
   const hasTracks = Boolean(results.tracks && results.tracks.length > 0);
   const hasAlbums = Boolean(results.albums && results.albums.length > 0);
@@ -70,15 +124,6 @@ export function SearchClient() {
   const isEmpty = query.trim().length > 0 && !loading && !hasResults && !error;
 
   const isArtistDirectMatch = Boolean(results.isArtistMatch && hasArtists);
-
-  useEffect(() => {
-    if (hasResults && query.trim().length >= 2) {
-      const timer = setTimeout(() => {
-        saveToHistory(query);
-      }, 1500);
-      return () => clearTimeout(timer);
-    }
-  }, [hasResults, query, saveToHistory]);
 
   return (
     <div className="w-full max-w-2xl mx-auto px-4 pt-[max(1rem,env(safe-area-inset-top))] md:pt-6 pb-2 overflow-x-hidden">
@@ -109,17 +154,13 @@ export function SearchClient() {
           placeholder="Cari lagu, artis, lirik..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && query.trim()) {
-              saveToHistory(query);
-            }
-          }}
           className="w-full py-3 pl-10 pr-10 bg-transparent text-sm outline-none"
           style={{ color: "var(--color-text-primary)" }}
           aria-label="Cari musik"
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
+          maxLength={200}
         />
         {query && (
           <button
@@ -178,7 +219,7 @@ export function SearchClient() {
               >
                 Profil Artis
               </h2>
-              <ArtistCard artist={results.artists[0]} featured />
+              <ArtistCard artist={results.artists[0]} featured onSelect={handleSelectArtist} />
             </section>
           )}
 
@@ -203,6 +244,7 @@ export function SearchClient() {
                     track={track}
                     index={i}
                     useSmartQueue
+                    onSelect={handleSelectTrack}
                   />
                 ))}
               </div>
@@ -222,7 +264,11 @@ export function SearchClient() {
               </div>
               <div className="flex gap-4 overflow-x-auto pb-3 -mx-4 px-4 scrollbar-hide">
                 {results.artists.slice(0, 5).map((artist, i) => (
-                  <ArtistCard key={`search-artist-${artist.id}-${i}`} artist={artist} />
+                  <ArtistCard
+                    key={`search-artist-${artist.id}-${i}`}
+                    artist={artist}
+                    onSelect={handleSelectArtist}
+                  />
                 ))}
               </div>
             </section>
@@ -244,7 +290,11 @@ export function SearchClient() {
               </div>
               <div className="flex gap-3 overflow-x-auto pb-3 -mx-4 px-4 scrollbar-hide">
                 {results.albums.map((album, i) => (
-                  <AlbumCard key={`search-album-${album.id}-${i}`} album={album} />
+                  <AlbumCard
+                    key={`search-album-${album.id}-${i}`}
+                    album={album}
+                    onSelect={handleSelectAlbum}
+                  />
                 ))}
               </div>
             </section>
@@ -252,7 +302,7 @@ export function SearchClient() {
         </div>
       )}
 
-      {/* Search History section */}
+      {/* Search History section (selected songs, artists, albums) */}
       {!query && history.length > 0 && (
         <section aria-labelledby="search-history-heading" className="py-2">
           <div className="flex items-center justify-between mb-3 px-1">
@@ -266,6 +316,7 @@ export function SearchClient() {
               </h2>
             </div>
             <button
+              type="button"
               onClick={clearAllHistory}
               className="text-xs text-white/40 hover:text-red-400 transition-fast flex items-center gap-1 cursor-pointer py-1 px-2 rounded-lg hover:bg-white/5"
             >
@@ -275,28 +326,191 @@ export function SearchClient() {
           </div>
 
           <div className="space-y-1">
-            {history.map((term, i) => (
-              <div
-                key={`hist-${term}-${i}`}
-                onClick={() => handleSelectHistoryItem(term)}
-                className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-white/5 border border-transparent hover:border-white/10 transition-fast cursor-pointer group select-none"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <Clock size={15} className="text-white/40 group-hover:text-sky-400 transition-fast shrink-0" />
-                  <span className="text-sm text-white/80 group-hover:text-white truncate font-normal">
-                    {term}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => removeFromHistory(term, e)}
-                  className="p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-fast shrink-0 opacity-70 group-hover:opacity-100"
-                  aria-label={`Hapus ${term} dari riwayat`}
+            {history.map((item) => {
+              const key = getHistoryItemKey(item);
+
+              if (item.type === "track") {
+                const { track } = item;
+                const isActive = currentTrack?.id === track.id;
+                return (
+                  <div
+                    key={key}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      handleSelectTrack(track);
+                      playTrackDirectly(track, { useSmartQueue: true });
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        handleSelectTrack(track);
+                        playTrackDirectly(track, { useSmartQueue: true });
+                      }
+                    }}
+                    className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-white/5 border border-transparent hover:border-white/10 transition-fast cursor-pointer group select-none"
+                    aria-label={`Putar ${track.title} oleh ${track.artist}`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="w-11 h-11 rounded-md overflow-hidden shrink-0 relative bg-white/5">
+                        {track.artworkUrl ? (
+                          <Image
+                            src={track.artworkUrl}
+                            alt=""
+                            width={44}
+                            height={44}
+                            className="w-full h-full object-cover"
+                            unoptimized
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          <div
+                            className="w-full h-full"
+                            style={{ backgroundColor: "var(--color-overlay)" }}
+                          />
+                        )}
+                        <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-fast flex items-center justify-center">
+                          <Play size={14} className="text-white ml-0.5" aria-hidden="true" />
+                        </div>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className="text-sm font-medium truncate"
+                          style={{
+                            color: isActive
+                              ? "var(--color-accent)"
+                              : "var(--color-text-primary)",
+                          }}
+                        >
+                          {isActive && isPlaying ? "▶ " : ""}
+                          {track.title}
+                        </p>
+                        <p
+                          className="text-xs truncate mt-0.5"
+                          style={{ color: "var(--color-text-secondary)" }}
+                        >
+                          Lagu &bull; {track.artist}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => removeFromHistory(key, e)}
+                      className="p-2 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-fast shrink-0 opacity-70 group-hover:opacity-100 cursor-pointer"
+                      aria-label={`Hapus ${track.title} dari riwayat`}
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                );
+              }
+
+              if (item.type === "artist") {
+                const { artist } = item;
+                return (
+                  <div
+                    key={key}
+                    className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-white/5 border border-transparent hover:border-white/10 transition-fast group select-none"
+                  >
+                    <Link
+                      href={`/artist/${encodeURIComponent(artist.id)}`}
+                      onClick={() => handleSelectArtist(artist)}
+                      className="flex items-center gap-3 min-w-0 flex-1"
+                    >
+                      <div className="w-11 h-11 rounded-full overflow-hidden shrink-0 bg-neutral-900 border border-white/10 flex items-center justify-center">
+                        {artist.artworkUrl ? (
+                          <Image
+                            src={artist.artworkUrl}
+                            alt=""
+                            width={44}
+                            height={44}
+                            className="w-full h-full object-cover"
+                            unoptimized
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          <Mic2 size={18} className="text-white/40" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className="text-sm font-medium truncate group-hover:text-sky-400 transition-colors"
+                          style={{ color: "var(--color-text-primary)" }}
+                        >
+                          {artist.name}
+                        </p>
+                        <p
+                          className="text-xs truncate mt-0.5"
+                          style={{ color: "var(--color-text-secondary)" }}
+                        >
+                          Artis
+                        </p>
+                      </div>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={(e) => removeFromHistory(key, e)}
+                      className="p-2 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-fast shrink-0 opacity-70 group-hover:opacity-100 cursor-pointer"
+                      aria-label={`Hapus ${artist.name} dari riwayat`}
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                );
+              }
+
+              const { album } = item;
+              return (
+                <div
+                  key={key}
+                  className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-white/5 border border-transparent hover:border-white/10 transition-fast group select-none"
                 >
-                  <X size={14} />
-                </button>
-              </div>
-            ))}
+                  <Link
+                    href={`/album/${encodeURIComponent(album.id)}`}
+                    onClick={() => handleSelectAlbum(album)}
+                    className="flex items-center gap-3 min-w-0 flex-1"
+                  >
+                    <div className="w-11 h-11 rounded-md overflow-hidden shrink-0 bg-neutral-900 border border-white/10 flex items-center justify-center">
+                      {album.artworkUrl ? (
+                        <Image
+                          src={album.artworkUrl}
+                          alt=""
+                          width={44}
+                          height={44}
+                          className="w-full h-full object-cover"
+                          unoptimized
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <Disc size={18} className="text-white/40" aria-hidden="true" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className="text-sm font-medium truncate group-hover:text-accent transition-colors"
+                        style={{ color: "var(--color-text-primary)" }}
+                      >
+                        {album.title}
+                      </p>
+                      <p
+                        className="text-xs truncate mt-0.5"
+                        style={{ color: "var(--color-text-secondary)" }}
+                      >
+                        Album &bull; {album.artist}
+                      </p>
+                    </div>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={(e) => removeFromHistory(key, e)}
+                    className="p-2 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-fast shrink-0 opacity-70 group-hover:opacity-100 cursor-pointer"
+                    aria-label={`Hapus ${album.title} dari riwayat`}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

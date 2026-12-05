@@ -8,15 +8,17 @@ import type { Artist } from "@/types/music";
 interface ArtistCardProps {
   artist: Artist;
   featured?: boolean;
+  onSelect?: (artist: Artist) => void;
 }
 
-export function ArtistCard({ artist, featured }: ArtistCardProps) {
+export function ArtistCard({ artist, featured, onSelect }: ArtistCardProps) {
   const artistHref = `/artist/${encodeURIComponent(artist.id)}`;
 
   if (featured) {
     return (
       <Link
         href={artistHref}
+        onClick={() => onSelect?.(artist)}
         className="w-full flex items-center justify-between p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-sky-500/15 via-white/[0.03] to-transparent border border-sky-500/25 shadow-lg group touch-manipulation select-none transition-all hover:border-sky-500/40 active:scale-[0.99] mb-5"
         aria-label={`Lihat profil dan koleksi lagu populer ${artist.name}`}
       >
@@ -67,6 +69,7 @@ export function ArtistCard({ artist, featured }: ArtistCardProps) {
   return (
     <Link
       href={artistHref}
+      onClick={() => onSelect?.(artist)}
       className="w-28 sm:w-32 shrink-0 group touch-manipulation select-none flex flex-col items-center text-center transition-transform active:scale-[0.98]"
       aria-label={`Lihat profil ${artist.name}`}
     >

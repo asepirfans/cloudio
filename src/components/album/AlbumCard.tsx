@@ -7,14 +7,16 @@ import type { Album } from "@/types/music";
 
 interface AlbumCardProps {
   album: Album;
+  onSelect?: (album: Album) => void;
 }
 
-export function AlbumCard({ album }: AlbumCardProps) {
+export function AlbumCard({ album, onSelect }: AlbumCardProps) {
   const albumHref = `/album/${encodeURIComponent(album.id)}`;
 
   return (
     <Link
       href={albumHref}
+      onClick={() => onSelect?.(album)}
       className="w-36 sm:w-40 shrink-0 group touch-manipulation select-none block transition-transform active:scale-[0.98]"
       aria-label={`Lihat album ${album.title} oleh ${album.artist}`}
     >

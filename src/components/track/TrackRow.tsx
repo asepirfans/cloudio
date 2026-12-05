@@ -22,9 +22,10 @@ interface TrackRowProps {
   queue?: Track[];
   useSmartQueue?: boolean;
   onMenuClick?: (track: Track, e: React.MouseEvent) => void;
+  onSelect?: (track: Track) => void;
 }
 
-export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick }: TrackRowProps) {
+export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick, onSelect }: TrackRowProps) {
   const [justAdded, setJustAdded] = useState(false);
   const [showActionsModal, setShowActionsModal] = useState(false);
   const { currentTrack, isPlaying, playNext, showQueueToast } = usePlayerStore();
@@ -36,6 +37,7 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick }: Tr
   const handlePlay = (e?: React.MouseEvent) => {
     if (isUnavailable) return;
     e?.stopPropagation();
+    onSelect?.(track);
     if (queue && queue.length > 0) {
       const idx = index !== undefined && index >= 0 ? index : queue.findIndex((t) => t.id === track.id);
       playTrackDirectly(track, {
@@ -52,6 +54,7 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick }: Tr
   const handleAddToQueue = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (isUnavailable) return;
+    onSelect?.(track);
 
     if (!currentTrack) {
       playTrackDirectly(track, { queue: [track], index: 0 });
