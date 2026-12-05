@@ -38,13 +38,24 @@ function getSearchQueriesForPrompt(prompt: string): string[] {
   return queries;
 }
 
+const MAX_PROMPT_CHARS = 200;
+
 export async function GET(req: NextRequest) {
   const prompt = req.nextUrl.searchParams.get("prompt");
   if (!prompt || prompt.trim().length < 2) {
-    return NextResponse.json({ error: "Prompt is too short", tracks: [] }, { status: 400 });
+    return NextResponse.json(
+      { error: "Prompt is too short", tracks: [] },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
   }
 
   const cleanPrompt = prompt.trim();
+  if (cleanPrompt.length > MAX_PROMPT_CHARS) {
+    return NextResponse.json(
+      { error: `Prompt exceeds maximum length of ${MAX_PROMPT_CHARS} characters`, tracks: [] },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
   const queries = getSearchQueriesForPrompt(cleanPrompt);
 
   try {
@@ -58,6 +69,13 @@ export async function GET(req: NextRequest) {
       yt.music.search(q, { type: "song" }).catch(() => null)
     );
     const results = await Promise.all(searchPromises);
+
+    if (results.every((r) => r === null)) {
+      return NextResponse.json(
+        { error: "Failed to generate vibe tracks", tracks: [] },
+        { status: 502, headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     for (const res of results) {
       if (!res) continue;
@@ -103,7 +121,10 @@ export async function GET(req: NextRequest) {
       },
       {
         headers: {
-          "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600",
+          "Cache-Control":
+            allTracks.length > 0
+              ? "public, s-maxage=300, stale-while-revalidate=600"
+              : "no-store",
         },
       }
     );
@@ -111,7 +132,7 @@ export async function GET(req: NextRequest) {
     console.error("[API /api/vibe]", err);
     return NextResponse.json(
       { error: "Failed to generate vibe tracks", tracks: [] },
-      { status: 502 }
+      { status: 502, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

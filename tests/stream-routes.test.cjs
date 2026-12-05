@@ -3,34 +3,56 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const crypto = require('node:crypto');
 const ts = require('typescript');
+
+function loadHelper(relPath, ctx) {
+  const mod = { exports: {} };
+  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', relPath), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  vm.runInNewContext(code, { ...ctx, exports: mod.exports, module: mod });
+  return mod.exports;
+}
 
 function route(name, fetch) {
   const module = { exports: {} };
   const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, `../src/app/api/${name}/[trackId]/route.ts`), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  vm.runInNewContext(code, {
-    exports: module.exports, module, fetch, Response, Headers, AbortSignal, AbortController, setTimeout, clearTimeout,
+  const baseCtx = {
+    fetch, URL, Response, Headers, AbortSignal, AbortController, setTimeout, clearTimeout,
     process: { env: { RESOLVER_SERVICE_URL: 'https://resolver.test' } },
     console: { warn() {}, error() {} },
-    require: id => {
-      if (id === 'next/server') {
-        return {
-          NextResponse: {
-            json: (body, init) => Response.json(body, init),
-            redirect: (url, init) => new Response(null, {
-              status: typeof init === 'number' ? init : (init?.status || 307),
-              headers: new Headers({ Location: url, ...(init?.headers || {}) }),
-            }),
-          },
-        };
-      }
-      if (id === '@/audio/vault') {
-        return { maskStreamUrl: x => `vlt_${x}`, unmaskStreamUrl: x => x.slice(4) };
-      }
-      return { audiusProvider: {} };
-    },
+  };
+  let resolverAuth = null;
+  const requireFn = id => {
+    if (id === 'crypto') return crypto;
+    if (id === 'next/server') {
+      return {
+        NextResponse: {
+          json: (body, init) => Response.json(body, init),
+          redirect: (url, init) => new Response(null, {
+            status: typeof init === 'number' ? init : (init?.status || 307),
+            headers: new Headers({ Location: url, ...(init?.headers || {}) }),
+          }),
+        },
+      };
+    }
+    if (id === '@/audio/vault') {
+      return { maskStreamUrl: x => `vlt_${x}`, unmaskStreamUrl: x => x.slice(4) };
+    }
+    if (id === '@/audio/resolver-auth') {
+      if (!resolverAuth) resolverAuth = loadHelper('src/audio/resolver-auth.ts', { ...baseCtx, require: requireFn });
+      return resolverAuth;
+    }
+    return { audiusProvider: {} };
+  };
+  vm.runInNewContext(code, {
+    ...baseCtx,
+    exports: module.exports,
+    module,
+    require: requireFn,
   });
   return module.exports;
 }

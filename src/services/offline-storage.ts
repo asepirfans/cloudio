@@ -22,6 +22,69 @@ export interface OfflineTrackSummary {
 const DB_NAME = "cloudbeats_offline_db";
 const DB_VERSION = 1;
 const STORE_NAME = "tracks";
+const MAX_OFFLINE_BYTES = 50 * 1024 * 1024; // 50 MiB cap per offline track
+const MAX_OFFLINE_CHUNKS = 64;
+const OFFLINE_CHUNK_SIZE = 1024 * 1024; // 1 MiB chunks
+const OFFLINE_FETCH_TIMEOUT_MS = 30000;
+const SAFE_AUDIO_MIME_REGEX = /^(?:audio\/[a-z0-9.+-]+|video\/mp4|application\/octet-stream)$/;
+
+function parseContentRange(header: string | null): { start: number; end: number; total: number } | null {
+  if (!header) return null;
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(header.trim());
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = Number(match[3]);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(total)) return null;
+  if (start < 0 || end < start || total <= end) return null;
+  return { start, end, total };
+}
+
+function normalizeAudioContentType(raw: string | null): string | null {
+  const mime = (raw || "").split(";")[0].trim().toLowerCase();
+  if (!mime) return "audio/mp4";
+  return SAFE_AUDIO_MIME_REGEX.test(mime) ? mime : null;
+}
+
+async function readBoundedAudioBlob(res: Response, mimeType: string): Promise<Blob> {
+  const expectedLength = Number(res.headers.get("content-length")) || 0;
+  if (expectedLength > MAX_OFFLINE_BYTES) {
+    await res.body?.cancel();
+    throw new Error("Ukuran file audio melebihi batas offline");
+  }
+
+  if (!res.body) {
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > MAX_OFFLINE_BYTES) {
+      throw new Error("Ukuran data audio tidak valid");
+    }
+    return new Blob([buf], { type: mimeType });
+  }
+
+  const reader = res.body.getReader();
+  const chunks: BlobPart[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > MAX_OFFLINE_BYTES) {
+        await reader.cancel();
+        throw new Error("Ukuran file audio melebihi batas offline");
+      }
+      chunks.push(value.slice().buffer);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (total === 0) {
+    throw new Error("Data audio kosong");
+  }
+  return new Blob(chunks, { type: mimeType });
+}
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 const memoryUrlCache = new Map<string, string>();
@@ -164,35 +227,68 @@ export async function saveTrackOffline(
     // 1. Probe total size and content-type using Range bytes=0-0 to bypass YouTube throttling
     const probeRes = await fetch(streamUrl, {
       headers: { Range: "bytes=0-0" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(OFFLINE_FETCH_TIMEOUT_MS),
     });
 
     if (!probeRes.ok && probeRes.status !== 206) {
+      await probeRes.body?.cancel();
       throw new Error(`Gagal mengunduh audio: status ${probeRes.status}`);
     }
 
-    const contentRange = probeRes.headers.get("content-range");
-    const contentType = probeRes.headers.get("content-type") || "audio/mp4";
-    const totalBytes = contentRange ? parseInt(contentRange.split("/")[1] || "0", 10) : 0;
+    const contentType = normalizeAudioContentType(probeRes.headers.get("content-type"));
+    if (!contentType) {
+      await probeRes.body?.cancel();
+      throw new Error("Tipe konten audio tidak valid");
+    }
 
-    if (totalBytes > 0) {
+    const parsedRange = probeRes.status === 206 ? parseContentRange(probeRes.headers.get("content-range")) : null;
+    await probeRes.body?.cancel();
+
+    if (parsedRange) {
+      if (parsedRange.total > MAX_OFFLINE_BYTES) {
+        throw new Error("Ukuran file audio melebihi batas 50 MB");
+      }
+
       // Chunked range download: Bypasses YouTube content pacing (116s -> 0.7s)
-      const chunkSize = 1024 * 1024; // 1MB chunks
+      const totalBytes = parsedRange.total;
       const chunks: BlobPart[] = [];
       let downloadedBytes = 0;
+      let chunkCount = 0;
 
-      for (let start = 0; start < totalBytes; start += chunkSize) {
-        const end = Math.min(start + chunkSize - 1, totalBytes - 1);
+      for (let start = 0; start < totalBytes; start += OFFLINE_CHUNK_SIZE) {
+        if (++chunkCount > MAX_OFFLINE_CHUNKS) {
+          throw new Error("Jumlah potongan audio melebihi batas");
+        }
+        const end = Math.min(start + OFFLINE_CHUNK_SIZE - 1, totalBytes - 1);
+        const expectedLen = end - start + 1;
         const chunkRes = await fetch(streamUrl, {
           headers: { Range: `bytes=${start}-${end}` },
+          cache: "no-store",
+          signal: AbortSignal.timeout(OFFLINE_FETCH_TIMEOUT_MS),
         });
 
-        if (!chunkRes.ok && chunkRes.status !== 206) {
+        if (chunkRes.status !== 206) {
+          await chunkRes.body?.cancel();
           throw new Error(`Gagal mengunduh bagian lagu: status ${chunkRes.status}`);
         }
 
+        const chunkMime = normalizeAudioContentType(chunkRes.headers.get("content-type"));
+        if (!chunkMime) {
+          await chunkRes.body?.cancel();
+          throw new Error("Tipe konten potongan audio tidak valid");
+        }
+
         const buffer = await chunkRes.arrayBuffer();
-        chunks.push(buffer);
+        if (buffer.byteLength !== expectedLen) {
+          throw new Error("Potongan audio terpotong atau tidak sesuai");
+        }
+
         downloadedBytes += buffer.byteLength;
+        if (downloadedBytes > MAX_OFFLINE_BYTES) {
+          throw new Error("Ukuran file audio melebihi batas 50 MB");
+        }
+        chunks.push(buffer);
 
         if (onProgress) {
           onProgress(downloadedBytes, totalBytes);
@@ -201,12 +297,21 @@ export async function saveTrackOffline(
 
       blob = new Blob(chunks, { type: contentType });
     } else {
-      // Fallback: direct blob fetch
-      const directRes = await fetch(streamUrl);
+      // Fallback: direct bounded stream fetch
+      const directRes = await fetch(streamUrl, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(OFFLINE_FETCH_TIMEOUT_MS * 2),
+      });
       if (!directRes.ok) {
+        await directRes.body?.cancel();
         throw new Error(`Gagal mengunduh audio: status ${directRes.status}`);
       }
-      blob = await directRes.blob();
+      const directMime = normalizeAudioContentType(directRes.headers.get("content-type"));
+      if (!directMime) {
+        await directRes.body?.cancel();
+        throw new Error("Tipe konten audio tidak valid");
+      }
+      blob = await readBoundedAudioBlob(directRes, directMime);
     }
   } catch (err) {
     console.error("[saveTrackOffline] error:", err);

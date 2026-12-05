@@ -1,58 +1,47 @@
 import type { NextConfig } from "next";
 import os from "os";
 
+const isProd = process.env.NODE_ENV === "production";
+
 const localIps = Object.values(os.networkInterfaces())
   .flat()
   .filter((iface): iface is os.NetworkInterfaceInfo => Boolean(iface && !iface.internal && iface.family === "IPv4"))
   .map((iface) => iface.address);
+
+const contentSecurityPolicy = [
+  "default-src 'self'",
+  `script-src 'self' 'unsafe-inline'${isProd ? "" : " 'unsafe-eval'"}`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' https: data: blob:",
+  "font-src 'self' data:",
+  `media-src 'self' https: blob: data:${isProd ? "" : " http://localhost:* http://127.0.0.1:*"}`,
+  `connect-src 'self' https: blob: data:${isProd ? "" : " http://localhost:* http://127.0.0.1:* ws: wss:"}`,
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
 const nextConfig: NextConfig = {
   images: {
-    remotePatterns: [
-      // Audius artwork CDN
-      { protocol: "https", hostname: "*.audius.co" },
-      { protocol: "https", hostname: "audius.co" },
-      { protocol: "https", hostname: "creatornode.audius.co" },
-      { protocol: "https", hostname: "*.creatornode.audius.co" },
-      { protocol: "https", hostname: "blockdaemon-audius-content-*.audius.co" },
-      // Catch-all for dynamic Audius CDN subdomains
-      { protocol: "https", hostname: "*.audius.prod" },
-      // YouTube Music artwork CDNs
-      { protocol: "https", hostname: "*.googleusercontent.com" },
-      { protocol: "https", hostname: "*.ytimg.com" },
-      { protocol: "https", hostname: "i.ytimg.com" },
-    ],
+    unoptimized: true,
   },
-  // Prevent the app from being embedded in iframes (security)
   headers: async () => [
     {
       source: "/(.*)",
       headers: [
         { key: "X-Content-Type-Options", value: "nosniff" },
         { key: "X-Frame-Options", value: "DENY" },
-        { key: "Referrer-Policy", value: "no-referrer-when-downgrade" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
+        { key: "Content-Security-Policy", value: contentSecurityPolicy },
       ],
     },
   ],
-  // Allow mobile and local network access in development
-  allowedDevOrigins: [
-    "localhost:3000",
-    ...localIps,
-    ...localIps.map((ip) => `${ip}:3000`),
-    "192.168.100.12",
-    "192.168.100.12:3000",
-  ],
-  env: {
-    RESOLVER_SERVICE_URL: process.env.RESOLVER_SERVICE_URL || "https://resolver.cloudiolabs.my.id",
-  },
-  rewrites: async () => [
-    {
-      source: "/api/py/:path*",
-      destination:
-        process.env.NODE_ENV === "development"
-          ? "http://127.0.0.1:8000/api/py/:path*"
-          : "https://resolver.cloudiolabs.my.id/api/py/:path*",
-    },
-  ],
+  // Allow mobile and local network access in development (hostnames only)
+  allowedDevOrigins: localIps,
 };
 
 export default nextConfig;

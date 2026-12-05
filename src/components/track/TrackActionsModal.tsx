@@ -121,27 +121,61 @@ export function TrackActionsModal({ track, isOpen, onClose }: TrackActionsModalP
     onClose();
 
     try {
+      const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024;
+      const SAFE_AUDIO_MIME_REGEX = /^(?:audio\/[a-z0-9.+-]+|video\/mp4|application\/octet-stream)$/;
+      const sanitizeFilename = (raw: string) =>
+        raw
+          .replace(/[\u0000-\u001f\u007f/\\<>:"|?*]+/g, " ")
+          .replace(/^\.+/, "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 120) || "cloudio-track";
+
       let blob = await getOfflineTrackBlob(track.id);
       if (!blob) {
         const downloadUrl = await getDirectStreamUrl(track);
-        const res = await fetch(downloadUrl, { headers: { Range: "bytes=0-" } });
-        blob = await res.blob();
+        const res = await fetch(downloadUrl, {
+          headers: { Range: "bytes=0-" },
+          cache: "no-store",
+          signal: AbortSignal.timeout(60000),
+        });
+        if (!res.ok && res.status !== 206) {
+          await res.body?.cancel();
+          throw new Error(`Download HTTP ${res.status}`);
+        }
+        const rawMime = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        if (rawMime && !SAFE_AUDIO_MIME_REGEX.test(rawMime)) {
+          await res.body?.cancel();
+          throw new Error("Invalid audio content type");
+        }
+        const contentLength = Number(res.headers.get("content-length")) || 0;
+        if (contentLength > MAX_DOWNLOAD_BYTES) {
+          await res.body?.cancel();
+          throw new Error("Audio file too large");
+        }
+        const rawBlob = await res.blob();
+        if (rawBlob.size === 0 || rawBlob.size > MAX_DOWNLOAD_BYTES) {
+          throw new Error("Invalid audio download size");
+        }
+        blob = new Blob([rawBlob], { type: rawMime || "audio/mp4" });
       }
 
-      const mime = (blob.type || "").toLowerCase();
+      const mime = (blob.type || "").split(";")[0].trim().toLowerCase();
+      const safeMime = SAFE_AUDIO_MIME_REGEX.test(mime) ? mime : "audio/mp4";
+      const safeBlob = blob.type === safeMime ? blob : new Blob([blob], { type: safeMime });
       let ext = "m4a";
-      if (mime.includes("webm")) {
+      if (safeMime.includes("webm")) {
         ext = "webm";
-      } else if (mime.includes("ogg") || mime.includes("opus")) {
+      } else if (safeMime.includes("ogg") || safeMime.includes("opus")) {
         ext = "opus";
-      } else if (mime.includes("mp3") || mime.includes("mpeg")) {
+      } else if (safeMime.includes("mp3") || safeMime.includes("mpeg")) {
         ext = "mp3";
       }
 
-      const objectUrl = URL.createObjectURL(blob);
+      const objectUrl = URL.createObjectURL(safeBlob);
       const a = document.createElement("a");
       a.href = objectUrl;
-      a.download = `${track.artist} - ${track.title}.${ext}`;
+      a.download = `${sanitizeFilename(`${track.artist} - ${track.title}`)}.${ext}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);

@@ -5,14 +5,35 @@ import type { Track } from "@/types/music";
 
 export const runtime = "nodejs";
 
+const MAX_TRACK_ID_CHARS = 128;
+const MAX_ARTIST_CHARS = 200;
+const YTM_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
+
 export async function GET(req: NextRequest) {
   const searchParams = req.nextUrl.searchParams;
   const trackId = searchParams.get("trackId") || "";
   const artist = searchParams.get("artist") || "";
 
-  const decodedTrackId = decodeURIComponent(trackId);
+  if (trackId.length > MAX_TRACK_ID_CHARS || artist.length > MAX_ARTIST_CHARS) {
+    return NextResponse.json(
+      { error: "Query parameters exceed maximum length", tracks: [] },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  let decodedTrackId: string;
+  try {
+    decodedTrackId = decodeURIComponent(trackId);
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid trackId encoding", tracks: [] },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   const parts = decodedTrackId.split(":");
-  const providerTrackId = parts.length > 1 ? parts.slice(1).join(":") : decodedTrackId;
+  const rawProviderTrackId = parts.length > 1 ? parts.slice(1).join(":") : decodedTrackId;
+  const providerTrackId = YTM_ID_REGEX.test(rawProviderTrackId) ? rawProviderTrackId : "";
 
   try {
     const yt = await getYtClient();
@@ -77,10 +98,10 @@ export async function GET(req: NextRequest) {
     }
 
     // 2. Secondary / Fallback: Top songs by the same artist
-    if (tracks.length < 10 && artist) {
+    if (tracks.length < 10 && artist.trim()) {
       const cleanArtist = artist.split(/[(,]|feat\./i)[0].trim();
       try {
-        const artistSearch = await yt.music.search(cleanArtist || artist, { type: "song" });
+        const artistSearch = await yt.music.search(cleanArtist || artist.trim(), { type: "song" });
         const songs = artistSearch.songs?.contents || [];
         for (const s of songs) {
           const t = normalizeYouTubeMusicTrack(s);
@@ -111,9 +132,22 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ tracks });
+    return NextResponse.json(
+      { tracks },
+      {
+        headers: {
+          "Cache-Control":
+            tracks.length > 0
+              ? "public, s-maxage=300, stale-while-revalidate=600"
+              : "no-store",
+        },
+      }
+    );
   } catch (err) {
     console.error("[/api/recommendations] error:", err);
-    return NextResponse.json({ tracks: [] });
+    return NextResponse.json(
+      { tracks: [] },
+      { status: 502, headers: { "Cache-Control": "no-store" } }
+    );
   }
 }

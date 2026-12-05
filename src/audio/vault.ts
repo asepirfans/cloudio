@@ -35,3 +35,39 @@ export function unmaskStreamUrl(token: string): string | null {
   } catch {}
   return null;
 }
+
+export async function isAllowedStreamRedirectUrl(
+  targetUrl: string,
+  resolverBase: string | null,
+  isTrustedAudiusOrigin?: (origin: string) => boolean | Promise<boolean>
+): Promise<boolean> {
+  if (!targetUrl) return false;
+  try {
+    const target = new URL(targetUrl);
+    if (target.protocol !== "https:" && target.protocol !== "http:") {
+      return false;
+    }
+    if (target.username || target.password) {
+      return false;
+    }
+
+    if (resolverBase) {
+      const resolver = new URL(resolverBase);
+      if (target.origin === resolver.origin) {
+        return true;
+      }
+    }
+
+    if (
+      target.protocol === "https:" &&
+      target.pathname.startsWith("/v1/tracks/") &&
+      isTrustedAudiusOrigin
+    ) {
+      return await isTrustedAudiusOrigin(target.origin);
+    }
+
+    return false;
+  } catch {
+    return false;
+  }
+}

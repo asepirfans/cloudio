@@ -1,12 +1,14 @@
-import { Innertube, Platform, UniversalCache } from "youtubei.js";
+import { Innertube, UniversalCache } from "youtubei.js";
 
-// Configure custom JavaScript evaluator to allow Innertube to decipher streaming URLs
-if (typeof Platform !== "undefined" && Platform.shim) {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  Platform.shim.eval = async (data: { output: string }, env: Record<string, any> = {}) => {
-    return new Function(...Object.keys(env), data.output)(...Object.values(env));
-  };
-}
+const YTM_FETCH_TIMEOUT_MS = 10000;
+
+const timedFetch: typeof fetch = (input, init) => {
+  const timeoutSignal = AbortSignal.timeout(YTM_FETCH_TIMEOUT_MS);
+  const signal = init?.signal
+    ? AbortSignal.any([init.signal, timeoutSignal])
+    : timeoutSignal;
+  return fetch(input, { ...init, signal });
+};
 
 let ytClient: Innertube | null = null;
 let initPromise: Promise<Innertube> | null = null;
@@ -16,21 +18,19 @@ export async function getYtClient(): Promise<Innertube> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    if (typeof Platform !== "undefined" && Platform.shim && !Platform.shim.eval) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      Platform.shim.eval = async (data: { output: string }, env: Record<string, any> = {}) => {
-        return new Function(...Object.keys(env), data.output)(...Object.values(env));
-      };
-    }
-
     const yt = await Innertube.create({
       timezone: "Asia/Jakarta",
       cache: new UniversalCache(false),
+      retrieve_player: false,
+      fetch: timedFetch,
     });
 
     ytClient = yt;
     return yt;
-  })();
+  })().catch((err) => {
+    initPromise = null;
+    throw err;
+  });
 
   return initPromise;
 }

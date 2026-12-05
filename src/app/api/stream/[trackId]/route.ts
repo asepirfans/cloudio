@@ -1,8 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { audiusProvider } from "@/music/audius/provider";
 import { maskStreamUrl } from "@/audio/vault";
+import {
+  buildResolverStreamUrl,
+  getResolverApiKey,
+  getResolverAuthHeaders,
+  getResolverBaseUrl,
+  getStreamSigningSecret,
+  isCrossSiteMediaRequest,
+  resolveSignedStreamUrlFromResolver,
+} from "@/audio/resolver-auth";
 
 export const runtime = "nodejs";
+
+const YTM_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
+const AUDIUS_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
+const RANGE_HEADER_REGEX = /^bytes=\d*-\d*(?:,\s*\d*-\d*)*$/;
+const SAFE_AUDIO_MIME_REGEX = /^(?:audio\/[a-z0-9.+-]+|video\/mp4|application\/octet-stream)$/;
+const MAX_STREAM_CACHE_ENTRIES = 500;
+const MAX_PROXY_AUDIO_BYTES = 50 * 1024 * 1024;
 
 interface CachedStream {
   url: string;
@@ -14,31 +30,53 @@ interface CachedStream {
 
 const streamCache = new Map<string, CachedStream>();
 
+function pruneStreamCache(now: number) {
+  for (const [key, entry] of streamCache) {
+    if (now >= entry.expiresAt) {
+      streamCache.delete(key);
+    }
+  }
+  while (streamCache.size >= MAX_STREAM_CACHE_ENTRIES) {
+    const oldest = streamCache.keys().next().value;
+    if (!oldest) break;
+    streamCache.delete(oldest);
+  }
+}
+
 async function getStreamUrlForYtm(videoId: string, forceRefresh = false): Promise<{ url: string; duration?: number } | null> {
+  const now = Date.now();
   const cached = streamCache.get(videoId);
-  if (!forceRefresh && cached && Date.now() < cached.expiresAt) {
+  if (!forceRefresh && cached && now < cached.expiresAt) {
     return { url: cached.url, duration: cached.duration };
   }
+  if (cached && now >= cached.expiresAt) {
+    streamCache.delete(videoId);
+  }
 
-  const resolverServiceUrl = (process.env.RESOLVER_SERVICE_URL || "https://resolver.cloudiolabs.my.id").replace(/\/+$/, "");
+  const resolverServiceUrl = getResolverBaseUrl();
   if (resolverServiceUrl) {
     try {
-      const res = await fetch(`${resolverServiceUrl}/resolve?id=${encodeURIComponent(videoId)}${forceRefresh ? "&refresh=1" : ""}`, {
-        cache: "no-store",
-        signal: AbortSignal.timeout(15000),
-      });
+      const res = await fetch(
+        `${resolverServiceUrl}/resolve?id=${encodeURIComponent(videoId)}${forceRefresh ? "&refresh=1" : ""}`,
+        {
+          headers: getResolverAuthHeaders(),
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+        }
+      );
       if (res.ok) {
         const parsed = await res.json();
-        if (parsed.url) {
+        if (typeof parsed?.url === "string" && parsed.url.length > 0) {
+          pruneStreamCache(now);
           streamCache.set(videoId, {
             url: parsed.url,
-            mimeType: parsed.mimeType || "audio/mp4",
-            itag: parsed.itag || 140,
-            duration: parsed.duration,
+            mimeType: typeof parsed.mimeType === "string" ? parsed.mimeType : "audio/mp4",
+            itag: typeof parsed.itag === "number" ? parsed.itag : 140,
+            duration: typeof parsed.duration === "number" ? parsed.duration : undefined,
             // The resolver signs URLs for 10 minutes, not two hours.
             expiresAt: Math.min(
-              Date.now() + 5 * 60 * 1000,
-              parsed.expiresAt ? Number(parsed.expiresAt) * 1000 - 30000 : Date.now() + 60000
+              now + 5 * 60 * 1000,
+              parsed.expiresAt ? Number(parsed.expiresAt) * 1000 - 30000 : now + 60000
             ),
           });
           return { url: parsed.url, duration: parsed.duration };
@@ -58,13 +96,26 @@ export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ trackId: string }> }
 ) {
+  if (isCrossSiteMediaRequest(req)) {
+    return NextResponse.json(
+      { error: "Cross-site requests are not allowed" },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } }
+    );
+  }
+
   const { trackId } = await params;
 
   if (!trackId) {
     return NextResponse.json({ error: "Missing trackId" }, { status: 400 });
   }
 
-  const decoded = decodeURIComponent(trackId);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(trackId);
+  } catch {
+    return NextResponse.json({ error: "Invalid trackId encoding" }, { status: 400 });
+  }
+
   const parts = decoded.split(":");
   let provider = parts.length > 1 ? parts[0] : null;
   const providerTrackId = parts.length > 1 ? parts.slice(1).join(":") : decoded;
@@ -74,26 +125,79 @@ export async function GET(
     provider = searchParams.get("provider") || "ytm";
   }
 
+  if (provider !== "ytm" && provider !== "audius") {
+    return NextResponse.json({ error: "Unsupported provider" }, { status: 400 });
+  }
+
+  const isValidTrackId =
+    provider === "ytm"
+      ? YTM_ID_REGEX.test(providerTrackId)
+      : AUDIUS_ID_REGEX.test(providerTrackId);
+  if (!isValidTrackId) {
+    return NextResponse.json({ error: "Invalid trackId format" }, { status: 400 });
+  }
+
   const forceRefresh = searchParams.get("refresh") === "1";
 
   try {
-    // 1. Direct audio streaming proxy (handles HTTP Range requests with status 206 Partial Content)
+    // 1. Direct audio streaming (redirects by default; proxy=1 only when explicitly requested)
     if (searchParams.get("audio") === "true" || searchParams.get("play") === "true") {
-      const resolverBase = (process.env.RESOLVER_SERVICE_URL || "https://resolver.cloudiolabs.my.id").replace(/\/+$/, "");
+      const resolverBase = getResolverBaseUrl();
       const isProxy = searchParams.get("proxy") === "1";
 
+      if (provider === "ytm" && !resolverBase) {
+        return NextResponse.json(
+          { error: "Stream resolver is not configured" },
+          { status: 503, headers: { "Cache-Control": "private, no-store" } }
+        );
+      }
+
       if (provider === "ytm" && resolverBase && !isProxy) {
-        const redirectUrl = `${resolverBase}/stream?id=${encodeURIComponent(providerTrackId)}${forceRefresh ? "&refresh=1" : ""}`;
+        let redirectUrl: string | null;
+        if (getStreamSigningSecret()) {
+          redirectUrl = buildResolverStreamUrl(resolverBase, providerTrackId, { forceRefresh });
+        } else if (getResolverApiKey()) {
+          redirectUrl = await resolveSignedStreamUrlFromResolver(resolverBase, providerTrackId, forceRefresh);
+        } else {
+          redirectUrl = buildResolverStreamUrl(resolverBase, providerTrackId, { forceRefresh });
+        }
+
+        if (!redirectUrl) {
+          return NextResponse.json(
+            { error: "Stream unavailable" },
+            { status: 502, headers: { "Cache-Control": "private, no-store" } }
+          );
+        }
+
         return NextResponse.redirect(redirectUrl, {
           status: 307,
           headers: {
             "Cache-Control": "private, no-store",
-            "Access-Control-Allow-Origin": "*",
           },
         });
       }
 
-      const range = req.headers.get("range");
+      if (provider === "audius" && !isProxy) {
+        const source = await audiusProvider.getStream(providerTrackId);
+        if (!source?.url) {
+          return NextResponse.json(
+            { error: "Stream unavailable" },
+            { status: 404, headers: { "Cache-Control": "private, no-store" } }
+          );
+        }
+        return NextResponse.redirect(source.url, {
+          status: 307,
+          headers: {
+            "Cache-Control": "private, no-store",
+          },
+        });
+      }
+
+      const rawRange = req.headers.get("range");
+      const range =
+        rawRange && rawRange.length <= 128 && RANGE_HEADER_REGEX.test(rawRange.trim())
+          ? rawRange.trim()
+          : null;
       const forwardHeaders: Record<string, string> = {
         "User-Agent":
           "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
@@ -104,9 +208,10 @@ export async function GET(
       }
 
       let streamFetchUrl: string | null = null;
+      const requestHeaders = provider === "ytm" ? getResolverAuthHeaders(forwardHeaders) : forwardHeaders;
 
       if (provider === "ytm" && resolverBase) {
-        streamFetchUrl = `${resolverBase}/stream?id=${encodeURIComponent(providerTrackId)}${forceRefresh ? "&refresh=1" : ""}`;
+        streamFetchUrl = buildResolverStreamUrl(resolverBase, providerTrackId, { forceRefresh });
       } else {
         let streamUrl: string | null = null;
         if (provider === "ytm") {
@@ -118,7 +223,10 @@ export async function GET(
         }
 
         if (!streamUrl) {
-          return NextResponse.json({ error: "Stream unavailable" }, { status: 404 });
+          return NextResponse.json(
+            { error: "Stream unavailable" },
+            { status: 404, headers: { "Cache-Control": "private, no-store" } }
+          );
         }
         streamFetchUrl = streamUrl;
       }
@@ -129,7 +237,7 @@ export async function GET(
         const timer = setTimeout(() => controller.abort(), 40000);
         try {
           return await fetch(url, {
-            headers: forwardHeaders,
+            headers: requestHeaders,
             cache: "no-store",
             signal: AbortSignal.any([req.signal, controller.signal]),
           });
@@ -145,7 +253,7 @@ export async function GET(
         await streamRes.body?.cancel();
         streamCache.delete(providerTrackId);
         if (resolverBase) {
-          streamFetchUrl = `${resolverBase}/stream?id=${encodeURIComponent(providerTrackId)}&refresh=1`;
+          streamFetchUrl = buildResolverStreamUrl(resolverBase, providerTrackId, { forceRefresh: true });
         } else {
           const retryResolved = await getStreamUrlForYtm(providerTrackId, true);
           if (retryResolved?.url) {
@@ -155,11 +263,26 @@ export async function GET(
         streamRes = await fetchAudio(streamFetchUrl);
       }
 
+      const upstreamLengthHeader = streamRes.headers.get("content-length");
+      const upstreamLength = upstreamLengthHeader ? Number(upstreamLengthHeader) : NaN;
+      if (Number.isFinite(upstreamLength) && upstreamLength > MAX_PROXY_AUDIO_BYTES) {
+        await streamRes.body?.cancel();
+        return NextResponse.json(
+          { error: "Audio stream exceeds maximum proxy size" },
+          { status: 413, headers: { "Cache-Control": "private, no-store" } }
+        );
+      }
+
+      const rawContentType = (streamRes.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      const safeContentType = SAFE_AUDIO_MIME_REGEX.test(rawContentType) ? rawContentType : "audio/mp4";
+
       const responseHeaders = new Headers();
-      responseHeaders.set("Content-Type", streamRes.headers.get("content-type") || "audio/mp4");
+      responseHeaders.set("Content-Type", safeContentType);
       responseHeaders.set("Accept-Ranges", "bytes");
-      responseHeaders.set("Access-Control-Allow-Origin", "*");
-      responseHeaders.set("Cache-Control", streamRes.headers.get("cache-control") || "private, no-store");
+      responseHeaders.set("Cache-Control", "private, no-store");
+      responseHeaders.set("Vary", "Range");
+      responseHeaders.set("X-Content-Type-Options", "nosniff");
+      responseHeaders.set("Content-Security-Policy", "sandbox");
       if (streamRes.headers.has("retry-after")) {
         responseHeaders.set("Retry-After", streamRes.headers.get("retry-after")!);
       }
@@ -167,8 +290,10 @@ export async function GET(
       if (streamRes.headers.get("content-range")) {
         responseHeaders.set("Content-Range", streamRes.headers.get("content-range")!);
       }
-      if (streamRes.headers.get("content-length")) {
-        responseHeaders.set("Content-Length", streamRes.headers.get("content-length")!);
+
+      const contentEncoding = (streamRes.headers.get("content-encoding") || "").trim().toLowerCase();
+      if (upstreamLengthHeader && (!contentEncoding || contentEncoding === "identity")) {
+        responseHeaders.set("Content-Length", upstreamLengthHeader);
       }
 
       return new Response(streamRes.body, {
@@ -191,21 +316,34 @@ export async function GET(
     }
 
     if (!streamUrl) {
-      return NextResponse.json({ error: "Stream unavailable" }, { status: 404 });
+      return NextResponse.json(
+        { error: "Stream unavailable" },
+        { status: 404, headers: { "Cache-Control": "private, no-store" } }
+      );
     }
 
     const ticket = maskStreamUrl(streamUrl);
 
-    return NextResponse.json({
-      source: {
-        url: `/stream-vault/stream?id=${encodeURIComponent(providerTrackId)}&vault=${ticket}`,
-        type: "vault",
-        provider,
-        duration: trackDuration,
+    return NextResponse.json(
+      {
+        source: {
+          url: `/stream-vault/stream?id=${encodeURIComponent(providerTrackId)}&vault=${ticket}`,
+          type: "vault",
+          provider,
+          duration: trackDuration,
+        },
       },
-    });
+      {
+        headers: {
+          "Cache-Control": "private, no-store",
+        },
+      }
+    );
   } catch (err) {
     console.error("[API /stream]", err);
-    return NextResponse.json({ error: "Stream resolution failed" }, { status: 502 });
+    return NextResponse.json(
+      { error: "Stream resolution failed" },
+      { status: 502, headers: { "Cache-Control": "private, no-store" } }
+    );
   }
 }

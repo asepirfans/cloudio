@@ -1,7 +1,7 @@
 import { getYtClient } from "./client";
 import { normalizeYouTubeMusicTrack } from "../normalize";
 import type { MusicProvider } from "../provider";
-import type { Track, Artist, ArtistDetail, Album, AlbumDetail, SearchResults, StreamSource } from "@/types/music";
+import type { Track, Artist, ArtistDetail, Album, AlbumDetail, SearchResults } from "@/types/music";
 
 export class YouTubeMusicProvider implements MusicProvider {
   name = "ytm";
@@ -147,46 +147,6 @@ export class YouTubeMusicProvider implements MusicProvider {
       });
     } catch (err) {
       console.error("[YTM] getTrack error:", err);
-      return null;
-    }
-  }
-
-  async getStream(providerTrackId: string): Promise<StreamSource | null> {
-    try {
-      const yt = await getYtClient();
-      const info = await yt.music.getInfo(providerTrackId);
-      const formats = info.streaming_data?.adaptive_formats || [];
-      const audioFormats = formats.filter((f) => f.has_audio);
-
-      if (audioFormats.length === 0) {
-        console.error("[YTM] No audio formats found for", providerTrackId);
-        return null;
-      }
-
-      // Prioritize standard audio formats (itag 140 = AAC/m4a, itag 251 = Opus/webm)
-      const selected =
-        audioFormats.find((f) => f.itag === 140) ||
-        audioFormats.find((f) => f.itag === 251) ||
-        audioFormats[0];
-
-      let streamUrl = selected.url;
-      if (!streamUrl && (selected.cipher || selected.signature_cipher)) {
-        streamUrl = await selected.decipher(yt.session.player);
-      }
-
-      if (!streamUrl) {
-        console.error("[YTM] Failed to decipher stream URL for", providerTrackId);
-        return null;
-      }
-
-      return {
-        url: streamUrl,
-        type: "direct",
-        provider: "ytm",
-        expiresAt: Date.now() + 5 * 60 * 60 * 1000,
-      };
-    } catch (err) {
-      console.error("[YTM] getStream error:", err);
       return null;
     }
   }

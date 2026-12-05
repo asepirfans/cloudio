@@ -50,7 +50,7 @@ export async function resolveStream(
 
   // Fallback for native client providers (e.g. Audius direct)
   const nativeProvider = providers.find((p) => p.name === providerName);
-  if (nativeProvider && isSourceAvailable(`${providerName}:${providerTrackId}`)) {
+  if (nativeProvider?.getStream && isSourceAvailable(`${providerName}:${providerTrackId}`)) {
     try {
       const source = await nativeProvider.getStream(providerTrackId);
       if (source) return source;
