@@ -140,6 +140,7 @@ interface AiDjCardProps {
 export function AiDjCard({ onDjCurated, className }: AiDjCardProps) {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const playlists = usePlaylistStore((s) => s.playlists);
+  const likedTracks = usePlaylistStore((s) => s.likedTracks);
   const { offlineTracks } = useOfflineStorage();
 
   const [session, setSession] = useState<AiDjSession | null>(null);
@@ -173,13 +174,14 @@ export function AiDjCard({ onDjCurated, className }: AiDjCardProps) {
   useEffect(() => {
     setTastePreview(
       buildDjTasteSeeds({
+        likedTracks,
         playlistTracks,
         offlineTracks: offlineTrackItems,
         currentTrackId: currentTrack?.id ?? null,
         randomize: false,
       })
     );
-  }, [playlistTracks, offlineTrackItems, currentTrack?.id, tasteTick]);
+  }, [likedTracks, playlistTracks, offlineTrackItems, currentTrack?.id, tasteTick]);
 
   const runDjCurator = useCallback(
     async (
@@ -197,6 +199,7 @@ export function AiDjCard({ onDjCurated, className }: AiDjCardProps) {
 
       try {
         const seeds = buildDjTasteSeeds({
+          likedTracks,
           playlistTracks,
           offlineTracks: offlineTrackItems,
           currentTrackId: currentTrack?.id ?? null,

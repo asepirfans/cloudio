@@ -15,6 +15,7 @@ export interface Playlist {
 
 interface PlaylistState {
   playlists: Playlist[];
+  likedTracks: Track[];
   createPlaylist: (name: string, description?: string) => Playlist;
   deletePlaylist: (playlistId: string) => void;
   updatePlaylist: (playlistId: string, name: string, description?: string) => void;
@@ -22,12 +23,15 @@ interface PlaylistState {
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
   reorderTracks: (playlistId: string, fromIndex: number, toIndex: number) => void;
   getPlaylist: (playlistId: string) => Playlist | undefined;
+  toggleLike: (track: Track) => boolean;
+  isLiked: (trackId: string) => boolean;
 }
 
 export const usePlaylistStore = create<PlaylistState>()(
   persist(
     (set, get) => ({
       playlists: [],
+      likedTracks: [],
 
       createPlaylist: (name: string, description?: string) => {
         const trimmed = name.trim() || "Playlist Baru";
@@ -130,6 +134,25 @@ export const usePlaylistStore = create<PlaylistState>()(
 
       getPlaylist: (playlistId: string) => {
         return get().playlists.find((p) => p.id === playlistId);
+      },
+
+      toggleLike: (track: Track) => {
+        const existing = get().likedTracks.some((t) => t.id === track.id);
+        if (existing) {
+          set((state) => ({
+            likedTracks: state.likedTracks.filter((t) => t.id !== track.id),
+          }));
+          return false;
+        }
+        set((state) => ({
+          likedTracks: [track, ...state.likedTracks.filter((t) => t.id !== track.id)],
+        }));
+        recordTrackAffinity(track, 5.0);
+        return true;
+      },
+
+      isLiked: (trackId: string) => {
+        return get().likedTracks.some((t) => t.id === trackId);
       },
     }),
     {

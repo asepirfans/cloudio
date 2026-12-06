@@ -10,9 +10,12 @@ import {
   ArrowDownToLine,
   Loader2,
   MoreHorizontal,
+  Heart,
+  Moon,
 } from "lucide-react";
 import { clsx } from "clsx";
 import { usePlayerStore } from "@/stores/player-store";
+import { usePlaylistStore } from "@/stores/playlist-store";
 import { useArtworkPalette } from "@/hooks/useArtworkPalette";
 import { downloadTrackAsMp3 } from "@/services/mp3-export";
 import { requestScreenWakeLock, releaseScreenWakeLock } from "@/player/background-audio";
@@ -22,6 +25,7 @@ import { PlayerControls } from "./PlayerControls";
 import { SeekBar } from "./SeekBar";
 import { QueuePanel } from "./QueuePanel";
 import { LyricsPanel } from "./LyricsPanel";
+import { SleepTimerModal, formatSleepCountdown } from "./SleepTimerModal";
 
 interface FullPlayerProps {
   open: boolean;
@@ -37,14 +41,38 @@ export function FullPlayer({ open, onClose }: FullPlayerProps) {
     showLyrics,
     setShowQueue,
     setShowLyrics,
+    sleepTimerMode,
+    sleepTimerEndsAt,
     showQueueToast,
   } = usePlayerStore();
+  const isLiked = usePlaylistStore((s) =>
+    currentTrack ? s.likedTracks.some((t) => t.id === currentTrack.id) : false
+  );
+  const toggleLike = usePlaylistStore((s) => s.toggleLike);
   const [isDesktop, setIsDesktop] = useState(false);
   const [mp3Progress, setMp3Progress] = useState<number | null>(null);
   const [showActionsModal, setShowActionsModal] = useState(false);
+  const [showSleepTimer, setShowSleepTimer] = useState(false);
+  const [sleepNow, setSleepNow] = useState(Date.now());
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
   const palette = useArtworkPalette(currentTrack?.artworkUrl);
+
+  useEffect(() => {
+    if (!open || sleepTimerMode !== "duration" || !sleepTimerEndsAt) return;
+    setSleepNow(Date.now());
+    const id = setInterval(() => setSleepNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [open, sleepTimerMode, sleepTimerEndsAt]);
+
+  const handleToggleLike = () => {
+    if (!currentTrack) return;
+    const nowLiked = toggleLike(currentTrack);
+    showQueueToast(
+      nowLiked ? "Disimpan ke Lagu Disukai" : "Dihapus dari Lagu Disukai",
+      currentTrack.title
+    );
+  };
 
   const handleDownloadMp3 = async () => {
     if (!currentTrack || mp3Progress !== null) return;
@@ -234,16 +262,39 @@ export function FullPlayer({ open, onClose }: FullPlayerProps) {
               </span>
             </button>
 
-            <div className="flex items-center gap-2 text-xs text-white/55">
-              <AudioEqualizer
-                isPlaying={isPlaying}
-                size="xs"
-                color={palette.accentHex}
-                bars={4}
-              />
-              <span className="uppercase tracking-widest text-[10px] font-semibold">
-                {isPlaying ? "Sedang Diputar" : "Dijeda"}
-              </span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowSleepTimer(true)}
+                className={clsx(
+                  "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-all active:scale-95 cursor-pointer",
+                  sleepTimerMode !== "off"
+                    ? "bg-[#42b4ec]/15 text-[#42b4ec] border-[#42b4ec]/30"
+                    : "bg-white/[0.06] text-white/70 hover:text-white border-white/[0.08] hover:bg-white/[0.12]"
+                )}
+                aria-label="Sleep Timer"
+              >
+                <Moon size={13} />
+                <span>
+                  {sleepTimerMode === "duration" && sleepTimerEndsAt
+                    ? formatSleepCountdown(sleepTimerEndsAt, sleepNow)
+                    : sleepTimerMode === "track"
+                    ? "Akhir lagu"
+                    : "Sleep Timer"}
+                </span>
+              </button>
+
+              <div className="flex items-center gap-2 text-xs text-white/55">
+                <AudioEqualizer
+                  isPlaying={isPlaying}
+                  size="xs"
+                  color={palette.accentHex}
+                  bars={4}
+                />
+                <span className="uppercase tracking-widest text-[10px] font-semibold">
+                  {isPlaying ? "Sedang Diputar" : "Dijeda"}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -294,26 +345,44 @@ export function FullPlayer({ open, onClose }: FullPlayerProps) {
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleDownloadMp3}
-                  disabled={mp3Progress !== null}
-                  className="shrink-0 mt-1 inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/10 text-white/85 hover:text-white text-xs font-semibold transition-all active:scale-95 cursor-pointer disabled:opacity-60"
-                  aria-label="Unduh MP3"
-                  title="Unduh MP3 (192 kbps)"
-                >
-                  {mp3Progress !== null ? (
-                    <>
-                      <Loader2 size={14} className="animate-spin text-[#42b4ec]" />
-                      <span className="font-mono tabular-nums">{mp3Progress}%</span>
-                    </>
-                  ) : (
-                    <>
-                      <ArrowDownToLine size={14} />
-                      <span>MP3</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0 mt-1">
+                  <button
+                    type="button"
+                    onClick={handleToggleLike}
+                    className={clsx(
+                      "w-9 h-9 rounded-full border flex items-center justify-center transition-all active:scale-90 cursor-pointer",
+                      isLiked
+                        ? "bg-[#f26d7d]/15 border-[#f26d7d]/35 text-[#f26d7d]"
+                        : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10 text-white/75 hover:text-white"
+                    )}
+                    aria-label={isLiked ? "Hapus dari Lagu Disukai" : "Simpan ke Lagu Disukai"}
+                    aria-pressed={isLiked}
+                    title={isLiked ? "Hapus dari Lagu Disukai" : "Simpan ke Lagu Disukai"}
+                  >
+                    <Heart size={16} className={isLiked ? "fill-current" : undefined} strokeWidth={2} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadMp3}
+                    disabled={mp3Progress !== null}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/10 text-white/85 hover:text-white text-xs font-semibold transition-all active:scale-95 cursor-pointer disabled:opacity-60"
+                    aria-label="Unduh MP3"
+                    title="Unduh MP3 (192 kbps)"
+                  >
+                    {mp3Progress !== null ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin text-[#42b4ec]" />
+                        <span className="font-mono tabular-nums">{mp3Progress}%</span>
+                      </>
+                    ) : (
+                      <>
+                        <ArrowDownToLine size={14} />
+                        <span>MP3</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="w-full mb-5">
@@ -505,25 +574,42 @@ export function FullPlayer({ open, onClose }: FullPlayerProps) {
                       </p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleDownloadMp3}
-                      disabled={mp3Progress !== null}
-                      className="shrink-0 mt-0.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-[#f4f2ee] text-xs font-semibold active:scale-95 transition-all cursor-pointer touch-manipulation disabled:opacity-60"
-                      aria-label="Unduh MP3"
-                    >
-                      {mp3Progress !== null ? (
-                        <>
-                          <Loader2 size={13} className="animate-spin text-[#42b4ec]" />
-                          <span className="font-mono tabular-nums">{mp3Progress}%</span>
-                        </>
-                      ) : (
-                        <>
-                          <ArrowDownToLine size={14} />
-                          <span>MP3</span>
-                        </>
-                      )}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleToggleLike}
+                        className={clsx(
+                          "w-9 h-9 rounded-full border flex items-center justify-center active:scale-90 transition-all cursor-pointer touch-manipulation",
+                          isLiked
+                            ? "bg-[#f26d7d]/15 border-[#f26d7d]/35 text-[#f26d7d]"
+                            : "bg-white/[0.08] hover:bg-white/[0.15] border-white/10 text-[#f4f2ee]"
+                        )}
+                        aria-label={isLiked ? "Hapus dari Lagu Disukai" : "Simpan ke Lagu Disukai"}
+                        aria-pressed={isLiked}
+                      >
+                        <Heart size={16} className={isLiked ? "fill-current" : undefined} strokeWidth={2} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleDownloadMp3}
+                        disabled={mp3Progress !== null}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-[#f4f2ee] text-xs font-semibold active:scale-95 transition-all cursor-pointer touch-manipulation disabled:opacity-60"
+                        aria-label="Unduh MP3"
+                      >
+                        {mp3Progress !== null ? (
+                          <>
+                            <Loader2 size={13} className="animate-spin text-[#42b4ec]" />
+                            <span className="font-mono tabular-nums">{mp3Progress}%</span>
+                          </>
+                        ) : (
+                          <>
+                            <ArrowDownToLine size={14} />
+                            <span>MP3</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="w-full mb-4">
@@ -534,7 +620,7 @@ export function FullPlayer({ open, onClose }: FullPlayerProps) {
                     <PlayerControls size="lg" />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div className="grid grid-cols-[1fr_1fr_auto] gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => {
@@ -557,6 +643,27 @@ export function FullPlayer({ open, onClose }: FullPlayerProps) {
                       <ListMusic size={15} className="text-[#42b4ec]" />
                       <span>Antrean ({queue.length})</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowSleepTimer(true)}
+                      className={clsx(
+                        "flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-semibold active:scale-95 transition-all cursor-pointer touch-manipulation",
+                        sleepTimerMode !== "off"
+                          ? "bg-[#42b4ec]/15 border-[#42b4ec]/35 text-[#42b4ec]"
+                          : "bg-white/[0.07] hover:bg-white/[0.12] border-white/[0.09] text-white/75"
+                      )}
+                      aria-label="Sleep Timer"
+                      title="Sleep Timer"
+                    >
+                      <Moon size={15} />
+                      {sleepTimerMode === "duration" && sleepTimerEndsAt ? (
+                        <span className="font-mono text-[11px] tabular-nums">
+                          {formatSleepCountdown(sleepTimerEndsAt, sleepNow)}
+                        </span>
+                      ) : sleepTimerMode === "track" ? (
+                        <span className="text-[11px]">1</span>
+                      ) : null}
+                    </button>
                   </div>
                 </div>
               </div>
@@ -569,6 +676,10 @@ export function FullPlayer({ open, onClose }: FullPlayerProps) {
         track={currentTrack}
         isOpen={showActionsModal}
         onClose={() => setShowActionsModal(false)}
+      />
+      <SleepTimerModal
+        open={showSleepTimer}
+        onClose={() => setShowSleepTimer(false)}
       />
     </div>
   );

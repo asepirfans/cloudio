@@ -198,6 +198,27 @@ export class QueueManager {
     }
   }
 
+  public moveTrack(fromIndex: number, toIndex: number) {
+    if (
+      fromIndex === toIndex ||
+      fromIndex <= this.currentIndex ||
+      toIndex <= this.currentIndex ||
+      fromIndex >= this.queue.length ||
+      toIndex >= this.queue.length
+    ) {
+      return;
+    }
+    const [moved] = this.queue.splice(fromIndex, 1);
+    if (!moved) return;
+    this.queue.splice(toIndex, 0, moved);
+    if (this.shuffle && fromIndex < this.shuffledQueue.length && toIndex < this.shuffledQueue.length) {
+      const [movedShuffled] = this.shuffledQueue.splice(fromIndex, 1);
+      if (movedShuffled) {
+        this.shuffledQueue.splice(toIndex, 0, movedShuffled);
+      }
+    }
+  }
+
   public clearQueue(keepCurrent = true) {
     const current = this.getCurrentTrack();
     if (keepCurrent && current) {

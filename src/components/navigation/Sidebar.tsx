@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { Home, Search, Library, ListMusic, Play, HardDrive, AudioLines } from "lucide-react";
+import { Home, Search, Library, ListMusic, Play, HardDrive, AudioLines, Heart } from "lucide-react";
 import { clsx } from "clsx";
 import { usePlaylistStore } from "@/stores/playlist-store";
 import { useOfflineStorage } from "@/hooks/useOfflineStorage";
@@ -19,7 +19,7 @@ const NAV_ITEMS = [
 
 export function Sidebar() {
   const pathname = usePathname();
-  const { playlists } = usePlaylistStore();
+  const { playlists, likedTracks } = usePlaylistStore();
   const { offlineTracks, formattedSize } = useOfflineStorage();
   const [showRecognizer, setShowRecognizer] = useState(false);
 
@@ -102,6 +102,42 @@ export function Sidebar() {
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-1 pr-0.5">
+          <div className="group flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-white/[0.05] transition-colors">
+            <Link
+              href="/library?tab=liked"
+              className="flex items-center gap-2.5 min-w-0 flex-1"
+            >
+              <div className="w-9 h-9 rounded-lg bg-[#f26d7d]/15 border border-[#f26d7d]/25 shrink-0 flex items-center justify-center text-[#f26d7d]">
+                <Heart size={15} className="fill-current" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium text-white/90 group-hover:text-white truncate">
+                  Lagu Disukai
+                </p>
+                <p className="text-[11px] text-white/40 truncate">
+                  {likedTracks.length} lagu
+                </p>
+              </div>
+            </Link>
+
+            {likedTracks.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  playTrackDirectly(likedTracks[0], {
+                    queue: likedTracks,
+                    index: 0,
+                  })
+                }
+                className="w-7 h-7 rounded-full bg-sky-400 text-black flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all hover:bg-sky-300 active:scale-95 shrink-0 cursor-pointer"
+                aria-label="Putar Lagu Disukai"
+                title="Putar Lagu Disukai"
+              >
+                <Play size={12} className="fill-black ml-0.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
           {playlists.length === 0 ? (
             <Link
               href="/library"

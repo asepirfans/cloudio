@@ -16,6 +16,9 @@ import {
   ArrowLeft,
   X,
   WifiOff,
+  Heart,
+  ChevronUp,
+  ChevronDown,
 } from "lucide-react";
 import { usePlaylistStore, type Playlist } from "@/stores/playlist-store";
 import { useOfflineStorage } from "@/hooks/useOfflineStorage";
@@ -26,21 +29,28 @@ import { formatBytes } from "@/services/offline-storage";
 import { TrackRow } from "@/components/track/TrackRow";
 import type { Track } from "@/types/music";
 
-type LibraryTab = "offline_bucket" | "playlists";
+type LibraryTab = "liked" | "offline_bucket" | "playlists";
 
 export function LibraryClient() {
   const [mounted, setMounted] = useState(false);
-  const [activeTab, setActiveTab] = useState<LibraryTab>("offline_bucket");
+  const [activeTab, setActiveTab] = useState<LibraryTab>("liked");
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [isCreatingPlaylist, setIsCreatingPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [bucketSearchQuery, setBucketSearchQuery] = useState("");
+  const [likedSearchQuery, setLikedSearchQuery] = useState("");
 
   useEffect(() => {
     setMounted(true);
+    try {
+      const tab = new URLSearchParams(window.location.search).get("tab");
+      if (tab === "liked" || tab === "offline_bucket" || tab === "playlists") {
+        setActiveTab(tab);
+      }
+    } catch {}
   }, []);
 
-  const { playlists, createPlaylist, deletePlaylist, removeTrackFromPlaylist } = usePlaylistStore();
+  const { playlists, likedTracks, createPlaylist, deletePlaylist, removeTrackFromPlaylist, reorderTracks } = usePlaylistStore();
   const {
     offlineTracks,
     totalSize,
@@ -56,6 +66,32 @@ export function LibraryClient() {
     return playlists.find((p) => p.id === selectedPlaylistId) || null;
   }, [playlists, selectedPlaylistId]);
   const playlistPalette = useArtworkPalette(selectedPlaylist?.coverArt);
+
+  const filteredLikedTracks = useMemo(() => {
+    if (!likedSearchQuery.trim()) return likedTracks;
+    const q = likedSearchQuery.toLowerCase().trim();
+    return likedTracks.filter(
+      (track) =>
+        track.title.toLowerCase().includes(q) ||
+        track.artist.toLowerCase().includes(q)
+    );
+  }, [likedTracks, likedSearchQuery]);
+
+  const handlePlayLiked = (shuffle = false) => {
+    if (likedTracks.length === 0) return;
+    let tracks = likedTracks;
+    if (shuffle) {
+      tracks = [...tracks].sort(() => Math.random() - 0.5);
+    }
+    playTrackDirectly(tracks[0], {
+      queue: tracks,
+      index: 0,
+    });
+    showQueueToast(
+      shuffle ? "Memutar acak Lagu Disukai" : "Memutar Lagu Disukai",
+      `${tracks.length} Lagu`
+    );
+  };
 
   const filteredOfflineTracks = useMemo(() => {
     if (!bucketSearchQuery.trim()) return offlineTracks;
@@ -248,7 +284,7 @@ export function LibraryClient() {
                   </div>
                 ) : (
                   selectedPlaylist.tracks.map((track, i) => (
-                    <div key={`${track.id}-${i}`} className="flex items-center gap-2 group">
+                    <div key={`${track.id}-${i}`} className="flex items-center gap-1 group">
                       <div className="flex-1 min-w-0">
                         <TrackRow
                           track={track}
@@ -256,6 +292,30 @@ export function LibraryClient() {
                           queue={selectedPlaylist.tracks}
                         />
                       </div>
+                      {selectedPlaylist.tracks.length > 1 && (
+                        <div className="flex flex-col shrink-0 opacity-70 lg:opacity-0 lg:group-hover:opacity-100 transition-fast">
+                          <button
+                            type="button"
+                            disabled={i === 0}
+                            onClick={() => reorderTracks(selectedPlaylist.id, i, i - 1)}
+                            className="p-1 rounded text-white/40 hover:text-white hover:bg-white/10 disabled:opacity-20 cursor-pointer"
+                            aria-label="Naikkan urutan lagu"
+                            title="Naikkan urutan"
+                          >
+                            <ChevronUp size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={i === selectedPlaylist.tracks.length - 1}
+                            onClick={() => reorderTracks(selectedPlaylist.id, i, i + 1)}
+                            className="p-1 rounded text-white/40 hover:text-white hover:bg-white/10 disabled:opacity-20 cursor-pointer"
+                            aria-label="Turunkan urutan lagu"
+                            title="Turunkan urutan"
+                          >
+                            <ChevronDown size={13} />
+                          </button>
+                        </div>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -298,27 +358,30 @@ export function LibraryClient() {
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide pb-0.5">
             <button
               type="button"
-              onClick={() => setActiveTab("offline_bucket")}
-              className={`flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
-                activeTab === "offline_bucket"
+              onClick={() => setActiveTab("liked")}
+              className={`shrink-0 flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                activeTab === "liked"
                   ? "bg-[#f4f2ee] text-[#111113] font-bold"
                   : "bg-white/[0.06] text-[#b4b1ac] border border-white/[0.07] hover:bg-white/[0.11] hover:text-[#f4f2ee]"
               }`}
             >
-              <Download size={13} className={activeTab === "offline_bucket" ? "text-[#111113]" : "text-[#42b4ec]"} />
-              <span>Bucket Offline</span>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${activeTab === "offline_bucket" ? "bg-black/15 text-[#111113] font-bold" : "bg-white/10 text-white/70"}`}>
-                {offlineTracks.length}
+              <Heart
+                size={13}
+                className={activeTab === "liked" ? "text-[#d94d5f] fill-current" : "text-[#f26d7d] fill-current"}
+              />
+              <span>Disukai</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${activeTab === "liked" ? "bg-black/15 text-[#111113] font-bold" : "bg-white/10 text-white/70"}`}>
+                {likedTracks.length}
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab("playlists")}
-              className={`flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+              className={`shrink-0 flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === "playlists"
                   ? "bg-[#f4f2ee] text-[#111113] font-bold"
                   : "bg-white/[0.06] text-[#b4b1ac] border border-white/[0.07] hover:bg-white/[0.11] hover:text-[#f4f2ee]"
@@ -330,7 +393,121 @@ export function LibraryClient() {
                 {playlists.length}
               </span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("offline_bucket")}
+              className={`shrink-0 flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                activeTab === "offline_bucket"
+                  ? "bg-[#f4f2ee] text-[#111113] font-bold"
+                  : "bg-white/[0.06] text-[#b4b1ac] border border-white/[0.07] hover:bg-white/[0.11] hover:text-[#f4f2ee]"
+              }`}
+            >
+              <Download size={13} className={activeTab === "offline_bucket" ? "text-[#111113]" : "text-[#42b4ec]"} />
+              <span>Bucket Offline</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${activeTab === "offline_bucket" ? "bg-black/15 text-[#111113] font-bold" : "bg-white/10 text-white/70"}`}>
+                {offlineTracks.length}
+              </span>
+            </button>
           </div>
+
+          {activeTab === "liked" && (
+            <div className="space-y-4 animate-in fade-in duration-150">
+              <div
+                className="rounded-2xl p-4 md:p-5 border border-white/[0.08] space-y-3"
+                style={{
+                  background: "linear-gradient(145deg, rgba(242, 109, 125, 0.12) 0%, #161618 55%, #141416 100%)",
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-[#f26d7d]/15 border border-[#f26d7d]/30 flex items-center justify-center text-[#f26d7d]">
+                      <Heart size={18} className="fill-current" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#f4f2ee]">Lagu Disukai</h3>
+                      <p className="text-[11px] text-[#a6a39e]">
+                        Otomatis memengaruhi racikan Cloudio AI DJ
+                      </p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-sm font-bold text-[#f4f2ee] font-mono">{likedTracks.length}</p>
+                    <p className="text-[10px] text-white/45">Lagu</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-2 border-t border-white/[0.08]">
+                  <button
+                    type="button"
+                    onClick={() => handlePlayLiked(false)}
+                    disabled={likedTracks.length === 0}
+                    className="flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#42b4ec] hover:bg-[#59c0f2] disabled:opacity-40 text-[#090b0e] font-semibold text-xs transition-colors cursor-pointer"
+                  >
+                    <Play size={12} className="fill-current ml-0.5" />
+                    <span>Putar Semua</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handlePlayLiked(true)}
+                    disabled={likedTracks.length === 0}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-[#f4f2ee] font-medium text-xs border border-white/10 transition-colors cursor-pointer"
+                  >
+                    <Shuffle size={12} />
+                    <span>Acak</span>
+                  </button>
+                </div>
+              </div>
+
+              {likedTracks.length > 3 && (
+                <div className="relative flex items-center rounded-xl bg-white/5 border border-white/10 px-3 py-2">
+                  <Search size={14} className="text-white/40 shrink-0 mr-2" />
+                  <input
+                    type="text"
+                    placeholder="Cari di lagu disukai..."
+                    value={likedSearchQuery}
+                    onChange={(e) => setLikedSearchQuery(e.target.value)}
+                    className="w-full bg-transparent text-xs text-white placeholder-white/40 outline-none"
+                  />
+                  {likedSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setLikedSearchQuery("")}
+                      className="text-white/40 hover:text-white transition-fast ml-1 cursor-pointer"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-1">
+                {likedTracks.length === 0 ? (
+                  <div className="text-center py-16 border border-dashed border-white/10 rounded-2xl p-6">
+                    <Heart size={32} className="mx-auto text-white/20 mb-2" />
+                    <p className="text-sm text-white/75 font-medium">Belum ada lagu disukai</p>
+                    <p className="text-xs text-white/45 mt-1 max-w-sm mx-auto">
+                      Ketuk ikon hati pada lagu mana pun atau di pemutar musik untuk menyimpannya di sini.
+                    </p>
+                  </div>
+                ) : filteredLikedTracks.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-white/45">
+                    Tidak ada lagu cocok dengan &ldquo;{likedSearchQuery}&rdquo;
+                  </div>
+                ) : (
+                  filteredLikedTracks.map((track, i) => (
+                    <TrackRow
+                      key={`${track.id}-${i}`}
+                      track={track}
+                      index={i}
+                      queue={likedTracks}
+                    />
+                  ))
+                )}
+              </div>
+            </div>
+          )}
 
           {activeTab === "offline_bucket" && (
             <div className="space-y-4 animate-in fade-in duration-150">

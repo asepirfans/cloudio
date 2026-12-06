@@ -69,7 +69,9 @@ function isValidHistoryItem(raw: unknown): raw is SearchHistoryItem {
 interface LinkRecognitionState {
   status: "idle" | "loading" | "matched" | "no_match" | "error";
   platform: string;
-  source?: "shazam" | "metadata" | null;
+  source?: "social_sound" | "shazam" | "metadata" | null;
+  soundTrack?: Track | null;
+  isGenericTitle?: boolean;
   recognized?: {
     title: string;
     artist: string;
@@ -78,6 +80,8 @@ interface LinkRecognitionState {
   } | null;
   track?: Track | null;
   alternatives?: Track[];
+  shazamStatus?: "idle" | "scanning" | "matched" | "not_found" | "error";
+  shazamError?: string | null;
   error?: string | null;
 }
 
@@ -93,45 +97,54 @@ export function SearchClient() {
   });
   const [linkRetryNonce, setLinkRetryNonce] = useState(0);
   const [justQueuedLink, setJustQueuedLink] = useState(false);
+  const shazamAbortRef = useRef<AbortController | null>(null);
 
   const detectedSocial = useMemo(() => extractRecognizableSocialUrl(query), [query]);
 
   useEffect(() => {
+    shazamAbortRef.current?.abort();
+    shazamAbortRef.current = null;
+
     if (!detectedSocial) {
       setLinkResult({ status: "idle", platform: "tiktok" });
       return;
     }
 
     const controller = new AbortController();
-    setLinkResult({ status: "loading", platform: detectedSocial.platform });
+    setLinkResult({ status: "loading", platform: detectedSocial.platform, shazamStatus: "idle" });
     setJustQueuedLink(false);
 
     fetch("/api/recognize-url", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: detectedSocial.url }),
+      body: JSON.stringify({ url: detectedSocial.url, mode: "sound" }),
       signal: controller.signal,
     })
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          throw new Error(data?.error || "Gagal mendeteksi lagu dari link tersebut.");
+          throw new Error(data?.error || "Gagal mengambil sound dari link tersebut.");
         }
         if (controller.signal.aborted) return;
 
-        if (data.matched && data.recognized) {
+        if (data.matched && (data.soundTrack || data.recognized)) {
           setLinkResult({
             status: "matched",
             platform: data.platform || detectedSocial.platform,
-            source: data.source || null,
-            recognized: data.recognized,
+            source: data.source || "social_sound",
+            soundTrack: data.soundTrack || null,
+            isGenericTitle: Boolean(data.isGenericTitle),
+            recognized: data.recognized || null,
             track: data.track || null,
             alternatives: Array.isArray(data.alternatives) ? data.alternatives : [],
+            shazamStatus: "idle",
+            shazamError: null,
           });
         } else {
           setLinkResult({
             status: "no_match",
             platform: data.platform || detectedSocial.platform,
+            shazamStatus: "idle",
           });
         }
       })
@@ -147,8 +160,71 @@ export function SearchClient() {
         });
       });
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      shazamAbortRef.current?.abort();
+    };
   }, [detectedSocial?.url, detectedSocial?.platform, linkRetryNonce]);
+
+  const handleFindOriginalSongFromLink = useCallback(async () => {
+    if (!detectedSocial) return;
+    shazamAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    shazamAbortRef.current = ctrl;
+
+    setLinkResult((prev) => ({
+      ...prev,
+      shazamStatus: "scanning",
+      shazamError: null,
+    }));
+
+    try {
+      const res = await fetch("/api/recognize-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: detectedSocial.url, mode: "shazam" }),
+        signal: ctrl.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (ctrl.signal.aborted) return;
+      if (!res.ok) {
+        throw new Error(data?.error || "Gagal mendeteksi lagu aslinya.");
+      }
+
+      if (data.matched && data.recognized) {
+        setLinkResult((prev) => ({
+          ...prev,
+          status: "matched",
+          platform: data.platform || prev.platform,
+          source: data.source || "shazam",
+          soundTrack: data.soundTrack || prev.soundTrack || null,
+          isGenericTitle: Boolean(data.isGenericTitle),
+          recognized: data.recognized,
+          track: data.track || null,
+          alternatives: Array.isArray(data.alternatives) ? data.alternatives : [],
+          shazamStatus: "matched",
+          shazamError: null,
+        }));
+      } else {
+        setLinkResult((prev) => ({
+          ...prev,
+          soundTrack: data.soundTrack || prev.soundTrack || null,
+          shazamStatus: "not_found",
+          shazamError: null,
+        }));
+      }
+    } catch (err) {
+      if (ctrl.signal.aborted) return;
+      setLinkResult((prev) => ({
+        ...prev,
+        shazamStatus: "error",
+        shazamError:
+          err instanceof Error && err.message
+            ? err.message
+            : "Gagal mendeteksi lagu aslinya. Coba lagi sebentar.",
+      }));
+    }
+  }, [detectedSocial]);
 
   useEffect(() => {
     try {
@@ -310,156 +386,221 @@ export function SearchClient() {
                   <span>Link {getSocialPlatformLabel(linkResult.platform)} Terdeteksi</span>
                 </div>
                 <p className="text-sm md:text-base font-semibold text-[#f4f2ee]">
-                  Mendeteksi lagu dari {getSocialPlatformLabel(linkResult.platform)}...
+                  Mengambil sound dari {getSocialPlatformLabel(linkResult.platform)}...
                 </p>
                 <p className="text-xs text-[#a6a39e] mt-0.5">
-                  Mengekstrak audio dan mencocokkan sidik suara lagu aslinya
+                  Menyiapkan audio langsung dari tautan yang kamu tempel
                 </p>
               </div>
             </div>
           )}
 
-          {linkResult.status === "matched" && linkResult.recognized && (
-            <div className="space-y-5">
-              <div className="relative overflow-hidden rounded-2xl md:rounded-3xl border border-white/[0.09] bg-[#18181b] p-5 md:p-6 shadow-xl shadow-black/40">
-                {(linkResult.track?.artworkUrl || linkResult.recognized.artworkUrl) && (
-                  <div className="absolute -top-16 -right-16 w-56 h-56 rounded-full overflow-hidden opacity-20 blur-3xl pointer-events-none" aria-hidden="true">
-                    <Image
-                      src={linkResult.track?.artworkUrl || linkResult.recognized.artworkUrl || ""}
-                      alt=""
-                      width={224}
-                      height={224}
-                      className="w-full h-full object-cover"
-                      unoptimized
-                      referrerPolicy="no-referrer"
-                    />
-                  </div>
-                )}
+          {linkResult.status === "matched" && (linkResult.soundTrack || linkResult.recognized) && (() => {
+            const isShazamFound = linkResult.source === "shazam" && Boolean(linkResult.recognized);
+            const primaryTrack = isShazamFound
+              ? linkResult.track || linkResult.soundTrack || null
+              : linkResult.soundTrack || linkResult.track || null;
+            const displayTitle = isShazamFound
+              ? linkResult.recognized!.title
+              : linkResult.soundTrack?.title || linkResult.recognized?.title || "Sound Media";
+            const displayArtist = isShazamFound
+              ? linkResult.recognized!.artist
+              : linkResult.soundTrack?.artist || linkResult.recognized?.artist || "Creator";
+            const displayAlbum = isShazamFound ? linkResult.recognized?.album : undefined;
+            const displayCover = isShazamFound
+              ? linkResult.track?.artworkUrl || linkResult.recognized?.artworkUrl || linkResult.soundTrack?.artworkUrl
+              : linkResult.soundTrack?.artworkUrl || linkResult.track?.artworkUrl || linkResult.recognized?.artworkUrl;
+            const isScanningOriginal = linkResult.shazamStatus === "scanning";
 
-                <div className="relative z-10 flex flex-col sm:flex-row items-center sm:items-end gap-5">
-                  <div className="w-36 h-36 sm:w-40 sm:h-40 rounded-2xl overflow-hidden shadow-2xl border border-white/15 ring-1 ring-sky-400/20 bg-white/5 shrink-0">
-                    {linkResult.track?.artworkUrl || linkResult.recognized.artworkUrl ? (
-                      <Image
-                        src={linkResult.track?.artworkUrl || linkResult.recognized.artworkUrl || ""}
-                        alt={linkResult.recognized.title}
-                        width={160}
-                        height={160}
-                        className="w-full h-full object-cover"
-                        unoptimized
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-white/25">
-                        <Disc size={44} />
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex-1 min-w-0 text-center sm:text-left w-full">
-                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-2">
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-300 text-[11px] font-semibold">
-                        <Check size={12} strokeWidth={2.8} />
-                        <span>Lagu dari {getSocialPlatformLabel(linkResult.platform)}</span>
-                      </span>
-                      {linkResult.source === "shazam" && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-white/65 text-[10px] font-medium">
-                          <AudioLines size={11} className="text-sky-400" />
-                          <span>Sidik Suara Cocok</span>
-                        </span>
+            return (
+              <div className="space-y-5">
+                <div className="relative overflow-hidden rounded-2xl md:rounded-3xl border border-white/[0.09] bg-[#18181b] p-5 md:p-6 shadow-xl shadow-black/40">
+                  <div className="relative z-10 flex flex-col sm:flex-row items-center sm:items-end gap-5">
+                    <div className="w-36 h-36 sm:w-40 sm:h-40 rounded-2xl overflow-hidden shadow-2xl border border-white/15 bg-white/5 shrink-0">
+                      {displayCover ? (
+                        <Image
+                          src={displayCover}
+                          alt={displayTitle}
+                          width={160}
+                          height={160}
+                          className="w-full h-full object-cover"
+                          unoptimized
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-white/25">
+                          <Disc size={44} />
+                        </div>
                       )}
                     </div>
 
-                    <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white line-clamp-2">
-                      {linkResult.recognized.title}
-                    </h2>
-                    <p className="text-sm sm:text-base font-medium text-sky-300/90 mt-1 truncate">
-                      {linkResult.recognized.artist}
-                    </p>
-                    {linkResult.recognized.album && (
-                      <p className="text-xs text-white/45 mt-0.5 truncate">
-                        {linkResult.recognized.album}
+                    <div className="flex-1 min-w-0 text-center sm:text-left w-full">
+                      <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-2">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#42b4ec]/15 border border-[#42b4ec]/30 text-[#42b4ec] text-[11px] font-semibold">
+                          <Check size={12} strokeWidth={2.8} />
+                          <span>
+                            {isShazamFound
+                              ? `Lagu Asli dari ${getSocialPlatformLabel(linkResult.platform)}`
+                              : `Sound dari ${getSocialPlatformLabel(linkResult.platform)}`}
+                          </span>
+                        </span>
+                        {isShazamFound && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-white/65 text-[10px] font-medium">
+                            <AudioLines size={11} className="text-[#42b4ec]" />
+                            <span>Sidik Suara Cocok</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#f4f2ee] line-clamp-2">
+                        {displayTitle}
+                      </h2>
+                      <p className="text-sm sm:text-base font-medium text-[#42b4ec]/90 mt-1 truncate">
+                        {displayArtist}
                       </p>
-                    )}
+                      {displayAlbum && (
+                        <p className="text-xs text-white/45 mt-0.5 truncate">
+                          {displayAlbum}
+                        </p>
+                      )}
 
-                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 mt-5">
-                      {linkResult.track ? (
-                        <>
+                      <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 mt-5">
+                        {primaryTrack && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleSelectTrack(primaryTrack);
+                                playTrackDirectly(primaryTrack, {
+                                  useSmartQueue: primaryTrack.provider === "ytm",
+                                });
+                                showQueueToast(
+                                  isShazamFound ? "Memutar lagu asli" : "Memutar sound dari link",
+                                  primaryTrack.title
+                                );
+                              }}
+                              className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#42b4ec] hover:bg-[#59c0f2] text-[#090b0e] font-semibold text-xs md:text-sm active:scale-95 transition-all cursor-pointer"
+                            >
+                              <Play size={15} className="fill-current" />
+                              <span>{isShazamFound ? "Putar Lagu Asli" : "Putar Sound Ini"}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                recordTrackAffinity(primaryTrack, 2.5);
+                                if (!currentTrack) {
+                                  playTrackDirectly(primaryTrack, {
+                                    useSmartQueue: primaryTrack.provider === "ytm",
+                                  });
+                                  showQueueToast("Lagu mulai diputar", primaryTrack.title);
+                                } else {
+                                  playNext(primaryTrack);
+                                  showQueueToast("Ditambahkan ke antrean berikutnya", primaryTrack.title);
+                                }
+                                setJustQueuedLink(true);
+                                setTimeout(() => setJustQueuedLink(false), 2000);
+                              }}
+                              className={`flex items-center gap-1.5 px-4 py-2.5 rounded-full border text-xs font-semibold active:scale-95 transition-all cursor-pointer ${
+                                justQueuedLink
+                                  ? "bg-[#42b4ec]/15 border-[#42b4ec]/35 text-[#42b4ec]"
+                                  : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-[#f4f2ee]"
+                              }`}
+                            >
+                              {justQueuedLink ? <Check size={14} /> : <ListPlus size={15} />}
+                              <span>{justQueuedLink ? "Masuk Antrean" : "Antrean"}</span>
+                            </button>
+                          </>
+                        )}
+
+                        {!isShazamFound && (
+                          <button
+                            type="button"
+                            onClick={handleFindOriginalSongFromLink}
+                            disabled={isScanningOriginal}
+                            className="flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-[#42b4ec]/35 text-[#f4f2ee] text-xs font-semibold active:scale-95 transition-all cursor-pointer disabled:opacity-60"
+                          >
+                            {isScanningOriginal ? (
+                              <>
+                                <Loader2 size={14} className="animate-spin text-[#42b4ec]" />
+                                <span>Mencari Lagu Aslinya...</span>
+                              </>
+                            ) : (
+                              <>
+                                <AudioLines size={14} className="text-[#42b4ec]" />
+                                <span>Cari Lagu Aslinya</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+
+                        {isShazamFound && linkResult.soundTrack && (
                           <button
                             type="button"
                             onClick={() => {
-                              const tr = linkResult.track!;
-                              handleSelectTrack(tr);
-                              playTrackDirectly(tr, { useSmartQueue: true });
-                              showQueueToast("Memutar lagu terdeteksi", tr.title);
+                              const st = linkResult.soundTrack!;
+                              playTrackDirectly(st, { useSmartQueue: false });
+                              showQueueToast("Memutar sound asli dari link", st.title);
                             }}
-                            className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-sky-400 hover:bg-sky-300 text-black font-semibold text-xs md:text-sm shadow-lg shadow-sky-500/25 active:scale-95 transition-all cursor-pointer"
+                            className="flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-white/75 hover:text-white text-xs font-medium active:scale-95 transition-all cursor-pointer"
                           >
-                            <Play size={15} className="fill-black" />
-                            <span>Putar Sekarang</span>
+                            <Play size={13} />
+                            <span>Putar Sound Link</span>
                           </button>
+                        )}
+                      </div>
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const tr = linkResult.track!;
-                              recordTrackAffinity(tr, 2.5);
-                              if (!currentTrack) {
-                                playTrackDirectly(tr, { useSmartQueue: true });
-                                showQueueToast("Lagu mulai diputar", tr.title);
-                              } else {
-                                playNext(tr);
-                                showQueueToast("Ditambahkan ke antrean berikutnya", tr.title);
-                              }
-                              setJustQueuedLink(true);
-                              setTimeout(() => setJustQueuedLink(false), 2000);
-                            }}
-                            className={`flex items-center gap-1.5 px-4 py-2.5 rounded-full border text-xs font-semibold active:scale-95 transition-all cursor-pointer ${
-                              justQueuedLink
-                                ? "bg-sky-500/20 border-sky-400/40 text-sky-300"
-                                : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-white"
-                            }`}
-                          >
-                            {justQueuedLink ? <Check size={14} /> : <ListPlus size={15} />}
-                            <span>{justQueuedLink ? "Masuk Antrean" : "Tambah Antrean"}</span>
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setQuery(`${linkResult.recognized!.title} ${linkResult.recognized!.artist}`.trim())
-                          }
-                          className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-sky-400 hover:bg-sky-300 text-black font-semibold text-xs md:text-sm shadow-lg shadow-sky-500/25 active:scale-95 transition-all cursor-pointer"
-                        >
-                          <Search size={15} />
-                          <span>Cari Judul Ini</span>
-                        </button>
+                      {linkResult.shazamStatus === "not_found" && (
+                        <p className="text-xs text-[#a6a39e] mt-3">
+                          Lagu latar asli belum ditemukan di database sidik suara. Kamu tetap bisa memutar sound dari link ini.
+                        </p>
+                      )}
+                      {linkResult.shazamStatus === "error" && linkResult.shazamError && (
+                        <p className="text-xs text-amber-300/85 mt-3">
+                          {linkResult.shazamError}
+                        </p>
                       )}
                     </div>
                   </div>
                 </div>
-              </div>
 
-              {linkResult.alternatives && linkResult.alternatives.length > 0 && (
-                <div>
-                  <h3 className="text-xs uppercase tracking-wider font-semibold text-white/45 mb-2.5 px-1">
-                    Hasil Terkait di Katalog
-                  </h3>
-                  <div className="space-y-0.5 md:rounded-2xl md:border md:border-white/[0.06] md:bg-white/[0.02] md:p-2.5">
-                    {linkResult.alternatives.map((alt, idx) => (
+                {!isShazamFound && linkResult.track && (
+                  <div>
+                    <h3 className="text-xs uppercase tracking-wider font-semibold text-white/45 mb-2.5 px-1">
+                      Versi Katalog Terkait
+                    </h3>
+                    <div className="space-y-0.5 md:rounded-2xl md:border md:border-white/[0.06] md:bg-white/[0.02] md:p-2.5">
                       <TrackRow
-                        key={`link-alt-${alt.id}-${idx}`}
-                        track={alt}
-                        index={idx}
+                        track={linkResult.track}
+                        index={0}
                         useSmartQueue
                         onSelect={handleSelectTrack}
                       />
-                    ))}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
-          )}
+                )}
+
+                {linkResult.alternatives && linkResult.alternatives.length > 0 && (
+                  <div>
+                    <h3 className="text-xs uppercase tracking-wider font-semibold text-white/45 mb-2.5 px-1">
+                      Hasil Terkait di Katalog
+                    </h3>
+                    <div className="space-y-0.5 md:rounded-2xl md:border md:border-white/[0.06] md:bg-white/[0.02] md:p-2.5">
+                      {linkResult.alternatives.map((alt, idx) => (
+                        <TrackRow
+                          key={`link-alt-${alt.id}-${idx}`}
+                          track={alt}
+                          index={idx}
+                          useSmartQueue
+                          onSelect={handleSelectTrack}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {(linkResult.status === "no_match" || linkResult.status === "error") && (
             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-center max-w-xl">

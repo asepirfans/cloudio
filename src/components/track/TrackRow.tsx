@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import Image from "next/image";
-import { Play, MoreHorizontal, ListPlus, Check, Download } from "lucide-react";
+import { Play, MoreHorizontal, ListPlus, Check, Download, Heart } from "lucide-react";
 import { usePlayerStore } from "@/stores/player-store";
+import { usePlaylistStore } from "@/stores/playlist-store";
 import { playTrackDirectly } from "@/player/audio-engine";
 import { useOfflineStorage } from "@/hooks/useOfflineStorage";
 import { AudioEqualizer } from "@/components/ui/AudioEqualizer";
@@ -30,6 +31,8 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick, onSe
   const [justAdded, setJustAdded] = useState(false);
   const [showActionsModal, setShowActionsModal] = useState(false);
   const { currentTrack, isPlaying, playNext, showQueueToast } = usePlayerStore();
+  const isLiked = usePlaylistStore((s) => s.likedTracks.some((t) => t.id === track.id));
+  const toggleLike = usePlaylistStore((s) => s.toggleLike);
   const { checkIsOffline } = useOfflineStorage();
   const isOffline = checkIsOffline(track.id);
   const isActive = currentTrack?.id === track.id;
@@ -71,6 +74,16 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick, onSe
 
     setJustAdded(true);
     setTimeout(() => setJustAdded(false), 1500);
+  };
+
+  const handleToggleLike = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isUnavailable) return;
+    const nowLiked = toggleLike(track);
+    showQueueToast(
+      nowLiked ? "Disimpan ke Lagu Disukai" : "Dihapus dari Lagu Disukai",
+      track.title
+    );
   };
 
   return (
@@ -147,6 +160,22 @@ export function TrackRow({ track, index, queue, useSmartQueue, onMenuClick, onSe
           <span className="truncate">{track.artist}</span>
         </p>
       </div>
+
+      <button
+        type="button"
+        onClick={handleToggleLike}
+        disabled={isUnavailable}
+        className={`shrink-0 p-1.5 rounded-full transition-all touch-manipulation cursor-pointer active:scale-90 ${
+          isLiked
+            ? "text-[#f26d7d]"
+            : "text-white/35 opacity-80 sm:opacity-0 group-hover:opacity-100 hover:text-white/80 hover:bg-white/10"
+        }`}
+        aria-label={isLiked ? `Hapus ${track.title} dari lagu disukai` : `Sukai ${track.title}`}
+        aria-pressed={isLiked}
+        title={isLiked ? "Hapus dari Lagu Disukai" : "Simpan ke Lagu Disukai"}
+      >
+        <Heart size={15} className={isLiked ? "fill-current" : undefined} strokeWidth={2} />
+      </button>
 
       <button
         type="button"

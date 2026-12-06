@@ -4,6 +4,8 @@ export type TrackAvailability = "PLAYABLE" | "UNAVAILABLE" | "RESOLVING";
 
 export type RepeatMode = "off" | "track" | "queue";
 
+export type SleepTimerMode = "off" | "duration" | "track";
+
 export type PlayerStatus =
   | "IDLE"
   | "RESOLVING"
@@ -123,6 +125,8 @@ export interface PlayerState {
   priorityQueueCount: number;
   toast: QueueToastState | null;
   queuePulse: boolean;
+  sleepTimerMode: SleepTimerMode;
+  sleepTimerEndsAt: number | null;
 
   play: (track?: Track) => void;
   playSmartQueue: (track: Track) => Promise<void>;
@@ -136,6 +140,7 @@ export interface PlayerState {
   setQueue: (tracks: Track[], startIndex?: number) => void;
   addToQueue: (track: Track) => void;
   removeFromQueue: (index: number) => void;
+  moveQueueTrack: (fromIndex: number, toIndex: number) => void;
   clearQueue: () => void;
   playNext: (track: Track) => void;
   toggleShuffle: () => void;
@@ -152,6 +157,7 @@ export interface PlayerState {
   setCurrentTime: (time: number) => void;
   setDuration: (duration: number) => void;
   setBuffering: (buffering: boolean) => void;
+  setSleepTimer: (option: number | "track" | null) => void;
 }
 
 export interface AudioQuality {

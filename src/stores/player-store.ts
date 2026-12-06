@@ -27,6 +27,8 @@ export const usePlayerStore = create<PlayerState>()(
       priorityQueueCount: 0,
       toast: null,
       queuePulse: false,
+      sleepTimerMode: "off",
+      sleepTimerEndsAt: null,
 
       play: (track?: Track) => {
         if (track) {
@@ -93,6 +95,10 @@ export const usePlayerStore = create<PlayerState>()(
         audioManager.removeFromQueue(index);
       },
 
+      moveQueueTrack: (fromIndex: number, toIndex: number) => {
+        audioManager.moveQueueTrack(fromIndex, toIndex);
+      },
+
       clearQueue: () => {
         audioManager.clearQueue();
       },
@@ -137,6 +143,9 @@ export const usePlayerStore = create<PlayerState>()(
       setCurrentTime: (currentTime: number) => set({ currentTime }),
       setDuration: (duration: number) => set({ duration }),
       setBuffering: (isBuffering: boolean) => set({ isBuffering }),
+      setSleepTimer: (option: number | "track" | null) => {
+        audioManager.setSleepTimer(option);
+      },
 
       showQueueToast: (message: string, trackTitle?: string) => {
         set({

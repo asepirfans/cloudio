@@ -16,8 +16,10 @@ import {
   Radio,
   ArrowDownToLine,
   Loader2,
+  Heart,
 } from "lucide-react";
 import { usePlayerStore } from "@/stores/player-store";
+import { usePlaylistStore } from "@/stores/playlist-store";
 import { useArtworkPalette } from "@/hooks/useArtworkPalette";
 import { playTrackDirectly, getAudio } from "@/player/audio-engine";
 import { downloadTrackAsMp3 } from "@/services/mp3-export";
@@ -44,6 +46,8 @@ export function TrackDetailClient({ track }: TrackDetailClientProps) {
   const [relatedTracks, setRelatedTracks] = useState<Track[]>([]);
   const [loadingRelated, setLoadingRelated] = useState(true);
   const { currentTrack, isPlaying, playNext, showQueueToast } = usePlayerStore();
+  const isLiked = usePlaylistStore((s) => s.likedTracks.some((t) => t.id === track.id));
+  const toggleLike = usePlaylistStore((s) => s.toggleLike);
   const palette = useArtworkPalette(track.artworkUrl);
 
   const isCurrentActive = currentTrack?.id === track.id;
@@ -274,6 +278,27 @@ export function TrackDetailClient({ track }: TrackDetailClientProps) {
                         <span>Putar Sekarang</span>
                       </>
                     )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nowLiked = toggleLike(track);
+                      showQueueToast(
+                        nowLiked ? "Disimpan ke Lagu Disukai" : "Dihapus dari Lagu Disukai",
+                        track.title
+                      );
+                    }}
+                    className={`w-10 h-10 rounded-full border flex items-center justify-center transition-all touch-manipulation cursor-pointer active:scale-90 ${
+                      isLiked
+                        ? "bg-[#f26d7d]/15 border-[#f26d7d]/35 text-[#f26d7d]"
+                        : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-white/80 hover:text-white"
+                    }`}
+                    aria-label={isLiked ? "Hapus dari Lagu Disukai" : "Simpan ke Lagu Disukai"}
+                    aria-pressed={isLiked}
+                    title={isLiked ? "Hapus dari Lagu Disukai" : "Simpan ke Lagu Disukai"}
+                  >
+                    <Heart size={16} className={isLiked ? "fill-current" : undefined} strokeWidth={2} />
                   </button>
 
                   <button

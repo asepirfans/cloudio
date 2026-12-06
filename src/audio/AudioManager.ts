@@ -1,4 +1,4 @@
-import type { Track, RepeatMode } from "@/types/music";
+import type { Track, RepeatMode, SleepTimerMode } from "@/types/music";
 import { QueueManager } from "./queue";
 import { prewarmNextTrack, prewarmTrackMetadata, retainPreparedTracks, getPreparedTrackUrl, getPreparedRemoteUrl, evictPreparedBlob, evictPreparedRemoteUrl, getResolvedDuration, rememberResolvedDuration } from "./preload";
 import {
@@ -116,6 +116,10 @@ export class AudioManager {
   private hasTriggeredNextBlob = false;
   private isAwaitingReplenishAdvance = false;
   private micRecordingActive = false;
+  private sleepTimerMode: SleepTimerMode = "off";
+  private sleepTimerEndsAt: number | null = null;
+  private sleepTimerInterval: ReturnType<typeof setInterval> | null = null;
+  private sleepFadeBaseVolume: number | null = null;
 
   private storeSync: AudioManagerStoreSync | null = null;
 
@@ -621,6 +625,15 @@ export class AudioManager {
     this.trace("media.ended");
     this.clearRecoveryTimer();
     try { localStorage.removeItem(RESUME_STORAGE_KEY); } catch {}
+    if (this.sleepTimerMode === "track") {
+      this.clearSleepTimer();
+      this.shouldBePlaying = false;
+      this.audio.pause();
+      this.syncStore({ isPlaying: false, isBuffering: false, status: "PAUSED" });
+      setMediaSessionPlaybackState("paused");
+      this.storeSync?.getState?.()?.showQueueToast?.("Sleep timer selesai di akhir lagu");
+      return;
+    }
     if (this.queue.getRepeatMode() === "track" && this.currentTrack) {
       this.audio.currentTime = 0;
       this.completedGeneration = -1;
@@ -823,6 +836,16 @@ export class AudioManager {
     this.prepareNextTrack();
   }
 
+  public moveQueueTrack(fromIndex: number, toIndex: number) {
+    this.queue.moveTrack(fromIndex, toIndex);
+    this.hasTriggeredNextBlob = false;
+    this.syncStore({
+      queue: this.queue.getRawQueue(),
+      currentIndex: this.queue.getCurrentIndex(),
+    });
+    this.prepareNextTrack();
+  }
+
   public clearQueue() {
     this.queue.clearQueue(true);
     this.hasTriggeredNextBlob = false;
@@ -858,8 +881,67 @@ export class AudioManager {
 
   public setVolume(volume: number) {
     const clamped = Math.max(0, Math.min(1, volume));
+    if (this.sleepFadeBaseVolume !== null) {
+      this.sleepFadeBaseVolume = clamped;
+    }
     this.audio.volume = clamped;
     this.syncStore({ volume: clamped, isMuted: clamped === 0 });
+  }
+
+  private clearSleepTimer(restoreVolume = true) {
+    if (this.sleepTimerInterval !== null) {
+      clearInterval(this.sleepTimerInterval);
+      this.sleepTimerInterval = null;
+    }
+    if (restoreVolume && this.sleepFadeBaseVolume !== null && this.audio) {
+      this.audio.volume = this.sleepFadeBaseVolume;
+    }
+    this.sleepFadeBaseVolume = null;
+    this.sleepTimerMode = "off";
+    this.sleepTimerEndsAt = null;
+    this.syncStore({ sleepTimerMode: "off", sleepTimerEndsAt: null });
+  }
+
+  public setSleepTimer(option: number | "track" | null) {
+    this.clearSleepTimer(true);
+    if (option === null) {
+      return;
+    }
+    if (option === "track") {
+      this.sleepTimerMode = "track";
+      this.sleepTimerEndsAt = null;
+      this.syncStore({ sleepTimerMode: "track", sleepTimerEndsAt: null });
+      return;
+    }
+    if (!Number.isFinite(option) || option <= 0) return;
+    const endsAt = Date.now() + Math.round(option * 60 * 1000);
+    this.sleepTimerMode = "duration";
+    this.sleepTimerEndsAt = endsAt;
+    this.syncStore({ sleepTimerMode: "duration", sleepTimerEndsAt: endsAt });
+    this.sleepTimerInterval = setInterval(() => {
+      if (!this.sleepTimerEndsAt || this.sleepTimerMode !== "duration") {
+        this.clearSleepTimer(true);
+        return;
+      }
+      const remaining = this.sleepTimerEndsAt - Date.now();
+      if (remaining <= 0) {
+        const restoreVol = this.sleepFadeBaseVolume ?? this.audio?.volume ?? 0.8;
+        this.clearSleepTimer(false);
+        this.pause();
+        if (this.audio) {
+          this.audio.volume = restoreVol;
+        }
+        this.storeSync?.getState?.()?.showQueueToast?.("Sleep timer selesai — pemutaran dijeda");
+        return;
+      }
+      if (remaining <= 10_000 && this.audio && this.shouldBePlaying && !this.audio.paused) {
+        if (this.sleepFadeBaseVolume === null) {
+          this.sleepFadeBaseVolume = this.audio.volume;
+        }
+        const ratio = Math.max(0, Math.min(1, remaining / 10_000));
+        this.audio.volume = Math.max(0, Math.min(1, this.sleepFadeBaseVolume * ratio));
+      }
+    }, 250);
   }
 
   public setMuted(muted: boolean) {
@@ -1363,6 +1445,9 @@ export class AudioManager {
     const offlineUrl = forceRefresh ? null : getSyncOfflineTrackUrl(track.id);
     if (offlineUrl) {
       return offlineUrl;
+    }
+    if (track.stream?.url && track.stream.url.startsWith("/stream-vault/stream?vault=")) {
+      return track.stream.url;
     }
     const preparedUrl = forceRefresh ? null : getPreparedTrackUrl(track.id);
     if (preparedUrl) {

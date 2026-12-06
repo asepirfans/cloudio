@@ -6,14 +6,15 @@ import {
   getResolverAuthHeaders,
   isCrossSiteMediaRequest,
 } from "@/audio/resolver-auth";
+import { maskStreamUrl } from "@/audio/vault";
 import { extractRecognizableSocialUrl } from "@/services/social-url";
 import type { Track } from "@/types/music";
 
 export const runtime = "nodejs";
 
-const RECOGNIZE_URL_TIMEOUT_MS = 32_000;
+const RECOGNIZE_URL_TIMEOUT_MS = 38_000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQUESTS = 12;
+const RATE_LIMIT_MAX_REQUESTS = 20;
 const MAX_RATE_KEYS = 500;
 
 const rateBuckets = new Map<string, number[]>();
@@ -113,6 +114,42 @@ function scoreCatalogCandidate(
   return score;
 }
 
+function buildPlayableSocialTrack(rawSound: unknown, platform: string): Track | null {
+  if (!rawSound || typeof rawSound !== "object") return null;
+  const s = rawSound as Record<string, unknown>;
+  const streamUrl = typeof s.streamUrl === "string" ? s.streamUrl.trim() : "";
+  if (!streamUrl) return null;
+
+  const ticket = maskStreamUrl(streamUrl);
+  if (!ticket) return null;
+
+  const id = typeof s.id === "string" && s.id.trim() ? s.id.trim() : `social:${platform}:${Date.now()}`;
+  const title = typeof s.title === "string" && s.title.trim() ? s.title.trim() : "Sound Media";
+  const artist = typeof s.artist === "string" && s.artist.trim() ? s.artist.trim() : "Creator";
+  const artworkUrl =
+    typeof s.artworkUrl === "string" && s.artworkUrl.startsWith("https://")
+      ? s.artworkUrl
+      : undefined;
+  const duration =
+    typeof s.duration === "number" && Number.isFinite(s.duration) && s.duration > 0
+      ? Math.round(s.duration)
+      : undefined;
+
+  return {
+    id,
+    title,
+    artist,
+    artworkUrl,
+    duration,
+    provider: "local",
+    providerTrackId: id,
+    stream: {
+      type: "direct",
+      url: `/stream-vault/stream?vault=${ticket}`,
+    },
+  };
+}
+
 export async function POST(req: NextRequest) {
   if (isCrossSiteMediaRequest(req)) {
     return NextResponse.json(
@@ -147,10 +184,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const rawInput =
-    body && typeof body === "object" && typeof (body as Record<string, unknown>).url === "string"
-      ? String((body as Record<string, unknown>).url)
-      : "";
+  const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const rawInput = typeof record.url === "string" ? record.url : "";
+  const mode: "sound" | "shazam" = record.mode === "shazam" ? "shazam" : "sound";
 
   const extracted = extractRecognizableSocialUrl(rawInput);
   if (!extracted) {
@@ -177,7 +213,7 @@ export async function POST(req: NextRequest) {
       headers: getResolverAuthHeaders({
         "Content-Type": "application/json",
       }),
-      body: JSON.stringify({ url: extracted.url }),
+      body: JSON.stringify({ url: extracted.url, mode }),
       cache: "no-store",
       signal: AbortSignal.timeout(RECOGNIZE_URL_TIMEOUT_MS),
     });
@@ -202,7 +238,7 @@ export async function POST(req: NextRequest) {
 
     if (!upstreamRes.ok) {
       return NextResponse.json(
-        { error: "Gagal mendeteksi lagu dari link tersebut", matched: false },
+        { error: "Gagal memproses link tersebut", matched: false },
         { status: 502, headers: { "Cache-Control": "private, no-store" } }
       );
     }
@@ -212,72 +248,74 @@ export async function POST(req: NextRequest) {
     const platform = String(recognition?.platform || extracted.platform);
     const source = recognition?.source || null;
     const mediaMeta = recognition?.mediaMeta || null;
+    const isGenericTitle = Boolean(recognition?.isGenericTitle);
+    const soundTrack = buildPlayableSocialTrack(recognition?.soundTrack, platform);
 
-    if (!recognition?.matched || !match?.title) {
-      return NextResponse.json(
-        {
-          matched: false,
-          source: null,
-          platform,
-          recognized: null,
-          mediaMeta,
-          track: null,
-          alternatives: [],
-        },
-        { headers: { "Cache-Control": "private, no-store" } }
-      );
-    }
-
-    const recognized = {
-      title: String(match.title).trim(),
-      artist: String(match.artist || "").trim(),
-      album: typeof match.album === "string" ? match.album.trim() : undefined,
-      artworkUrl:
-        typeof match.artworkUrl === "string" && match.artworkUrl.startsWith("https://")
-          ? match.artworkUrl
-          : undefined,
-    };
+    const recognized =
+      match && typeof match.title === "string" && match.title.trim()
+        ? {
+            title: String(match.title).trim(),
+            artist: String(match.artist || "").trim(),
+            album: typeof match.album === "string" ? match.album.trim() : undefined,
+            artworkUrl:
+              typeof match.artworkUrl === "string" && match.artworkUrl.startsWith("https://")
+                ? match.artworkUrl
+                : undefined,
+          }
+        : null;
 
     let bestTrack: Track | null = null;
     let alternatives: Track[] = [];
 
-    try {
-      const yt = await getYtClient();
-      const query = recognized.artist
-        ? `${recognized.title} ${recognized.artist}`
-        : recognized.title;
-      const searchRes = await yt.music.search(query, { type: "song" });
-      const rawSongs = (searchRes?.songs?.contents || []) as any[];
+    const shouldLookupCatalog =
+      Boolean(recognized?.title) && (mode === "shazam" || !isGenericTitle);
 
-      const seenIds = new Set<string>();
-      const scored: { track: Track; score: number }[] = [];
+    if (shouldLookupCatalog && recognized) {
+      try {
+        const yt = await getYtClient();
+        const query = recognized.artist
+          ? `${recognized.title} ${recognized.artist}`
+          : recognized.title;
+        const searchRes = await yt.music.search(query, { type: "song" });
+        const rawSongs = (searchRes?.songs?.contents || []) as any[];
 
-      for (const raw of rawSongs.slice(0, 12)) {
-        const candidate = normalizeYouTubeMusicTrack(raw);
-        if (!candidate.id || !candidate.title || !candidate.artist) continue;
-        if (seenIds.has(candidate.id)) continue;
-        seenIds.add(candidate.id);
+        const seenIds = new Set<string>();
+        const scored: { track: Track; score: number }[] = [];
 
-        scored.push({
-          track: candidate,
-          score: scoreCatalogCandidate(candidate, recognized.title, recognized.artist),
-        });
+        for (const raw of rawSongs.slice(0, 12)) {
+          const candidate = normalizeYouTubeMusicTrack(raw);
+          if (!candidate.id || !candidate.title || !candidate.artist) continue;
+          if (seenIds.has(candidate.id)) continue;
+          seenIds.add(candidate.id);
+
+          scored.push({
+            track: candidate,
+            score: scoreCatalogCandidate(candidate, recognized.title, recognized.artist),
+          });
+        }
+
+        scored.sort((a, b) => b.score - a.score);
+        if (scored.length > 0) {
+          bestTrack = scored[0].track;
+          alternatives = scored.slice(1, 4).map((entry) => entry.track);
+        }
+      } catch (catalogErr) {
+        console.warn("[API /api/recognize-url] catalog lookup failed:", catalogErr);
       }
-
-      scored.sort((a, b) => b.score - a.score);
-      if (scored.length > 0) {
-        bestTrack = scored[0].track;
-        alternatives = scored.slice(1, 4).map((entry) => entry.track);
-      }
-    } catch (catalogErr) {
-      console.warn("[API /api/recognize-url] catalog lookup failed:", catalogErr);
     }
+
+    const matched = mode === "sound"
+      ? Boolean(soundTrack || recognized)
+      : Boolean(recognition?.matched && recognized);
 
     return NextResponse.json(
       {
-        matched: true,
+        matched,
+        mode,
         source,
         platform,
+        isGenericTitle,
+        soundTrack,
         recognized,
         mediaMeta,
         track: bestTrack,

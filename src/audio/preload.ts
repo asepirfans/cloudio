@@ -127,6 +127,7 @@ export function prewarmTrackMetadata(track: Track): Promise<boolean> {
 
 function startPreparation(track: Track, wantBlob: boolean): Promise<boolean> {
   if (!track?.id || !retainedIds.has(track.id)) return Promise.resolve(false);
+  if (track.stream?.url?.startsWith("/stream-vault/stream?vault=")) return Promise.resolve(true);
   if (wantBlob && !retainedBlobIds.has(track.id)) return Promise.resolve(false);
   if (isTrackOffline(track.id)) return Promise.resolve(true);
   if (wantBlob && (preparedBlobs.has(track.id) || (blobSkipped.has(track.id) && getPreparedRemoteUrl(track.id)))) {
@@ -417,9 +418,12 @@ function prune(entries: Map<string, number>, ttl: number) {
 }
 
 export async function getDirectStreamUrl(
-  track: Pick<Track, "id"> & Partial<Pick<Track, "provider" | "providerTrackId">> | string,
+  track: Pick<Track, "id"> & Partial<Pick<Track, "provider" | "providerTrackId" | "stream">> | string,
   forceRefresh = false
 ): Promise<string> {
+  if (typeof track === "object" && track.stream?.url?.startsWith("/stream-vault/stream?vault=")) {
+    return track.stream.url;
+  }
   const trackId = typeof track === "string" ? track : track.id;
   const parts = trackId.split(":");
   const providerTrackId =

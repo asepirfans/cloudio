@@ -1,6 +1,6 @@
 "use client";
 
-import { X, Music2, ListMusic, History } from "lucide-react";
+import { X, Music2, ListMusic, History, ChevronUp, ChevronDown } from "lucide-react";
 import { usePlayerStore } from "@/stores/player-store";
 import { playTrackDirectly } from "@/player/audio-engine";
 import { AudioEqualizer } from "@/components/ui/AudioEqualizer";
@@ -13,7 +13,7 @@ interface QueuePanelProps {
 }
 
 export function QueuePanel({ onClose, embedded = false, headerLeft }: QueuePanelProps) {
-  const { queue, currentIndex, currentTrack, isPlaying, priorityQueueCount, removeFromQueue, clearQueue } = usePlayerStore();
+  const { queue, currentIndex, currentTrack, isPlaying, priorityQueueCount, removeFromQueue, moveQueueTrack, clearQueue } = usePlayerStore();
 
   const previousTracks = queue.slice(0, currentIndex);
   const upNext = queue.slice(currentIndex + 1);
@@ -137,6 +137,8 @@ export function QueuePanel({ onClose, embedded = false, headerLeft }: QueuePanel
                   <QueueTrackItem
                     track={track}
                     isPriority={isPriority}
+                    onMoveUp={i > 0 ? () => moveQueueTrack(targetIndex, targetIndex - 1) : undefined}
+                    onMoveDown={i < upNext.length - 1 ? () => moveQueueTrack(targetIndex, targetIndex + 1) : undefined}
                     onRemove={() => removeFromQueue(targetIndex)}
                     onClick={() => {
                       playTrackDirectly(track, { queue, index: targetIndex });
@@ -166,12 +168,16 @@ function QueueTrackItem({
   track,
   isActive = false,
   isPriority = false,
+  onMoveUp,
+  onMoveDown,
   onRemove,
   onClick,
 }: {
   track: { id: string; title: string; artist: string; artworkUrl?: string };
   isActive?: boolean;
   isPriority?: boolean;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
   onRemove?: () => void;
   onClick?: () => void;
 }) {
@@ -216,6 +222,36 @@ function QueueTrackItem({
           {track.artist}
         </p>
       </div>
+      {(onMoveUp || onMoveDown) && (
+        <div className="flex flex-col shrink-0 opacity-75 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+          <button
+            type="button"
+            disabled={!onMoveUp}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMoveUp?.();
+            }}
+            className="p-0.5 rounded text-white/45 hover:text-white hover:bg-white/10 disabled:opacity-20 cursor-pointer"
+            aria-label="Naikkan urutan antrean"
+            title="Naikkan"
+          >
+            <ChevronUp size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={!onMoveDown}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMoveDown?.();
+            }}
+            className="p-0.5 rounded text-white/45 hover:text-white hover:bg-white/10 disabled:opacity-20 cursor-pointer"
+            aria-label="Turunkan urutan antrean"
+            title="Turunkan"
+          >
+            <ChevronDown size={13} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {onRemove && (
         <button
           onClick={(e) => {

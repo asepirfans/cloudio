@@ -233,6 +233,7 @@ function pickWeightedSample<T>(items: { item: T; score: number }[], count: numbe
 }
 
 export function buildDjTasteSeeds(options: {
+  likedTracks?: Track[];
   playlistTracks?: Track[];
   offlineTracks?: Track[];
   currentTrackId?: string | null;
@@ -294,6 +295,10 @@ export function buildDjTasteSeeds(options: {
     }
   }
 
+  for (const tr of options.likedTracks || []) {
+    bumpTrack(tr, 5.0);
+    bumpArtist(tr.artist || "", 4.5);
+  }
   for (const tr of options.offlineTracks || []) {
     bumpTrack(tr, 4.0);
     bumpArtist(tr.artist || "", 3.5);

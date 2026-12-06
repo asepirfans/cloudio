@@ -14,9 +14,12 @@ import {
   Repeat,
   Repeat1,
   Search,
+  Share2,
+  Check,
 } from "lucide-react";
 import { usePlayerStore } from "@/stores/player-store";
 import { SeekBar } from "./SeekBar";
+import { LyricShareModal } from "./LyricShareModal";
 import type { Lyrics, RepeatMode } from "@/types/music";
 
 interface LyricsPanelProps {
@@ -66,6 +69,10 @@ export function LyricsPanel({ onClose, embedded = false, headerLeft }: LyricsPan
   const [manualQuery, setManualQuery] = useState("");
   const [isSearchingManual, setIsSearchingManual] = useState(false);
 
+  const [isSelectingShare, setIsSelectingShare] = useState(false);
+  const [selectedShareIndices, setSelectedShareIndices] = useState<number[]>([]);
+  const [showShareModal, setShowShareModal] = useState(false);
+
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
   const userScrollTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -80,6 +87,9 @@ export function LyricsPanel({ onClose, embedded = false, headerLeft }: LyricsPan
     setIsUserScrolling(false);
     setTranslatedLines(null);
     setSourceLang(null);
+    setIsSelectingShare(false);
+    setSelectedShareIndices([]);
+    setShowShareModal(false);
     setManualQuery(`${currentTrack.title} ${currentTrack.artist}`);
 
     const videoId =
@@ -227,7 +237,61 @@ export function LyricsPanel({ onClose, embedded = false, headerLeft }: LyricsPan
     }, 4000);
   };
 
-  const handleLineClick = (lineTime: number) => {
+  const plainLines = lyrics?.plain ? lyrics.plain.split("\n") : [];
+
+  const handleStartShareSelect = () => {
+    if (!lyrics) return;
+    if (isSelectingShare) {
+      setIsSelectingShare(false);
+      setSelectedShareIndices([]);
+      return;
+    }
+    const sourceLines = lyrics.synced
+      ? lyrics.synced.map((l) => l.text)
+      : plainLines;
+    const initial: number[] = [];
+    const startIdx = lyrics.synced && currentLineIndex >= 0 ? currentLineIndex : 0;
+    for (let i = startIdx; i < sourceLines.length && initial.length < 2; i++) {
+      if (sourceLines[i]?.trim()) initial.push(i);
+    }
+    if (initial.length === 0) {
+      for (let i = 0; i < sourceLines.length && initial.length < 2; i++) {
+        if (sourceLines[i]?.trim()) initial.push(i);
+      }
+    }
+    setSelectedShareIndices(initial);
+    setIsSelectingShare(true);
+    setIsUserScrolling(true);
+  };
+
+  const toggleShareLine = (idx: number, text: string) => {
+    if (!text.trim()) return;
+    setSelectedShareIndices((prev) => {
+      if (prev.includes(idx)) {
+        return prev.filter((item) => item !== idx);
+      }
+      if (prev.length >= 4) {
+        return [...prev.slice(1), idx].sort((a, b) => a - b);
+      }
+      return [...prev, idx].sort((a, b) => a - b);
+    });
+  };
+
+  const selectedSharePayload = (() => {
+    if (!lyrics) return { lines: [] as string[], translations: [] as string[] };
+    const allLines = lyrics.synced ? lyrics.synced.map((l) => l.text) : plainLines;
+    const ordered = [...selectedShareIndices].sort((a, b) => a - b);
+    return {
+      lines: ordered.map((i) => allLines[i] || "").filter((s) => Boolean(s.trim())),
+      translations: ordered.map((i) => (translatedLines ? translatedLines[i] || "" : "")),
+    };
+  })();
+
+  const handleLineClick = (lineTime: number, lineIndex: number, lineText: string) => {
+    if (isSelectingShare) {
+      toggleShareLine(lineIndex, lineText);
+      return;
+    }
     seek(lineTime);
     setIsUserScrolling(false);
     if (!autoScroll) {
@@ -255,25 +319,42 @@ export function LyricsPanel({ onClose, embedded = false, headerLeft }: LyricsPan
               </span>
             )}
             {lyrics && (
-              <button
-                type="button"
-                onClick={handleToggleTranslate}
-                disabled={isTranslating}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all active:scale-95 cursor-pointer select-none ${
-                  showTranslate
-                    ? "bg-[#f3c978] text-[#111113] font-semibold"
-                    : "bg-white/[0.06] text-white/80 border border-white/10 hover:bg-white/[0.12] hover:text-white"
-                }`}
-                title={showTranslate ? "Matikan terjemahan" : "Terjemahkan ke Bahasa Indonesia"}
-                aria-label="Terjemahkan lirik ke bahasa Indonesia"
-              >
-                {isTranslating ? (
-                  <Loader2 size={13} className="animate-spin shrink-0" />
-                ) : (
-                  <Languages size={14} strokeWidth={2.2} className="shrink-0" />
-                )}
-                <span>{showTranslate ? "Terjemahan" : "Terjemahkan"}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleStartShareSelect}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all active:scale-95 cursor-pointer select-none ${
+                    isSelectingShare
+                      ? "bg-[#42b4ec] text-[#090b0e] font-semibold"
+                      : "bg-white/[0.06] text-white/80 border border-white/10 hover:bg-white/[0.12] hover:text-white"
+                  }`}
+                  title="Bagikan kartu lirik"
+                  aria-label="Bagikan kartu lirik"
+                >
+                  <Share2 size={13} strokeWidth={2.2} className="shrink-0" />
+                  <span>{isSelectingShare ? "Pilih Lirik" : "Bagikan"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleTranslate}
+                  disabled={isTranslating}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all active:scale-95 cursor-pointer select-none ${
+                    showTranslate
+                      ? "bg-[#f3c978] text-[#111113] font-semibold"
+                      : "bg-white/[0.06] text-white/80 border border-white/10 hover:bg-white/[0.12] hover:text-white"
+                  }`}
+                  title={showTranslate ? "Matikan terjemahan" : "Terjemahkan ke Bahasa Indonesia"}
+                  aria-label="Terjemahkan lirik ke bahasa Indonesia"
+                >
+                  {isTranslating ? (
+                    <Loader2 size={13} className="animate-spin shrink-0" />
+                  ) : (
+                    <Languages size={14} strokeWidth={2.2} className="shrink-0" />
+                  )}
+                  <span>{showTranslate ? "Terjemahan" : "Terjemahkan"}</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -369,8 +450,9 @@ export function LyricsPanel({ onClose, embedded = false, headerLeft }: LyricsPan
                 const isCurrent = i === currentLineIndex;
                 const isPast = i < currentLineIndex;
                 const distance = Math.abs(i - currentLineIndex);
-                const shouldSoftBlur = !isCurrent && !isUserScrolling && distance >= 3;
+                const shouldSoftBlur = !isCurrent && !isUserScrolling && !isSelectingShare && distance >= 3;
                 const translation = showTranslate && translatedLines ? translatedLines[i] : null;
+                const isSelected = isSelectingShare && selectedShareIndices.includes(i);
 
                 return (
                   <div
@@ -378,58 +460,125 @@ export function LyricsPanel({ onClose, embedded = false, headerLeft }: LyricsPan
                     ref={(el) => {
                       lineRefs.current[i] = el;
                     }}
-                    onClick={() => handleLineClick(line.time)}
-                    className={`flex flex-col py-1.5 px-0 transition-all duration-300 cursor-pointer touch-manipulation ${
-                      shouldSoftBlur ? "blur-[0.45px]" : "blur-0"
-                    }`}
+                    onClick={() => handleLineClick(line.time, i, line.text)}
+                    className={`flex items-start gap-3 py-1.5 transition-all duration-300 cursor-pointer touch-manipulation ${
+                      isSelectingShare
+                        ? isSelected
+                          ? "px-3.5 py-2.5 rounded-2xl bg-[#42b4ec]/16 border border-[#42b4ec]/45"
+                          : "px-3.5 py-2.5 rounded-2xl border border-transparent hover:bg-white/[0.05]"
+                        : "px-0"
+                    } ${shouldSoftBlur ? "blur-[0.45px]" : "blur-0"}`}
                   >
-                    <p
-                      className={`transition-all duration-300 tracking-tight select-none origin-left ${
-                        isCurrent
-                          ? "text-[#f8f6f2] font-extrabold text-[26px] sm:text-3xl md:text-[34px] leading-[1.24] opacity-100 scale-[1.015] drop-shadow-[0_2px_14px_rgba(0,0,0,0.4)]"
-                          : isPast
-                          ? "text-white/32 hover:text-white/65 font-bold text-[20px] sm:text-2xl md:text-[26px] leading-[1.32]"
-                          : "text-white/42 hover:text-white/75 font-bold text-[20px] sm:text-2xl md:text-[26px] leading-[1.32]"
-                      }`}
-                    >
-                      {line.text || "\u00A0"}
-                    </p>
-
-                    {translation && (
-                      <p
-                        className={`transition-all duration-300 leading-normal select-none ${
-                          isCurrent
-                            ? "text-[#f3c978] font-semibold text-[15px] sm:text-lg md:text-xl mt-1.5 opacity-100"
-                            : "text-white/35 font-medium text-[13px] sm:text-base mt-1"
+                    {isSelectingShare && line.text.trim() && (
+                      <span
+                        className={`mt-1.5 w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                          isSelected
+                            ? "bg-[#42b4ec] border-[#42b4ec] text-[#090b0e]"
+                            : "border-white/25 text-transparent"
                         }`}
                       >
-                        {translation}
-                      </p>
+                        <Check size={12} strokeWidth={3} />
+                      </span>
                     )}
+                    <div className="flex flex-col flex-1 min-w-0">
+                      <p
+                        className={`transition-all duration-300 tracking-tight select-none origin-left ${
+                          isSelectingShare
+                            ? isSelected
+                              ? "text-[#f8f6f2] font-bold text-[20px] sm:text-2xl leading-[1.3]"
+                              : "text-white/55 font-bold text-[19px] sm:text-xl leading-[1.32]"
+                            : isCurrent
+                            ? "text-[#f8f6f2] font-extrabold text-[26px] sm:text-3xl md:text-[34px] leading-[1.24] opacity-100 scale-[1.015] drop-shadow-[0_2px_14px_rgba(0,0,0,0.4)]"
+                            : isPast
+                            ? "text-white/32 hover:text-white/65 font-bold text-[20px] sm:text-2xl md:text-[26px] leading-[1.32]"
+                            : "text-white/42 hover:text-white/75 font-bold text-[20px] sm:text-2xl md:text-[26px] leading-[1.32]"
+                        }`}
+                      >
+                        {line.text || "\u00A0"}
+                      </p>
+
+                      {translation && (
+                        <p
+                          className={`transition-all duration-300 leading-normal select-none ${
+                            isCurrent || isSelected
+                              ? "text-[#f3c978] font-semibold text-[15px] sm:text-lg md:text-xl mt-1.5 opacity-100"
+                              : "text-white/35 font-medium text-[13px] sm:text-base mt-1"
+                          }`}
+                        >
+                          {translation}
+                        </p>
+                      )}
+                    </div>
                   </div>
                 );
               })
             ) : (
-              <div className="pt-6 pb-16 space-y-5">
-                {showTranslate && translatedLines ? (
-                  lyrics.plain?.split("\n").map((orig, idx) => (
-                    <div key={idx} className="space-y-1 text-left">
-                      <p className="text-xl sm:text-2xl text-[#f4f2ee] font-bold leading-snug">{orig || "\u00A0"}</p>
-                      {translatedLines[idx] && (
-                        <p className="text-sm sm:text-base text-[#f3c978] font-medium">{translatedLines[idx]}</p>
+              <div className="pt-6 pb-16 space-y-3">
+                {plainLines.map((orig, idx) => {
+                  const isSelected = isSelectingShare && selectedShareIndices.includes(idx);
+                  return (
+                    <div
+                      key={idx}
+                      onClick={() => isSelectingShare && toggleShareLine(idx, orig)}
+                      className={`flex items-start gap-3 text-left transition-colors ${
+                        isSelectingShare && orig.trim()
+                          ? isSelected
+                            ? "px-3.5 py-2.5 rounded-2xl bg-[#42b4ec]/16 border border-[#42b4ec]/45 cursor-pointer"
+                            : "px-3.5 py-2.5 rounded-2xl border border-transparent hover:bg-white/[0.05] cursor-pointer"
+                          : "py-0.5"
+                      }`}
+                    >
+                      {isSelectingShare && orig.trim() && (
+                        <span
+                          className={`mt-1 w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
+                            isSelected
+                              ? "bg-[#42b4ec] border-[#42b4ec] text-[#090b0e]"
+                              : "border-white/25 text-transparent"
+                          }`}
+                        >
+                          <Check size={12} strokeWidth={3} />
+                        </span>
                       )}
+                      <div className="space-y-1 flex-1 min-w-0">
+                        <p className={`text-xl sm:text-2xl font-bold leading-snug ${isSelectingShare && !isSelected ? "text-white/55" : "text-[#f4f2ee]"}`}>
+                          {orig || "\u00A0"}
+                        </p>
+                        {showTranslate && translatedLines?.[idx] && (
+                          <p className="text-sm sm:text-base text-[#f3c978] font-medium">
+                            {translatedLines[idx]}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                  ))
-                ) : (
-                  <pre className="text-xl sm:text-2xl leading-relaxed font-bold whitespace-pre-wrap font-sans text-left text-[#f4f2ee]/85">
-                    {lyrics.plain}
-                  </pre>
-                )}
+                  );
+                })}
               </div>
             )}
           </div>
 
-          {lyrics.synced && isUserScrolling && currentLineIndex >= 0 && (
+          {isSelectingShare ? (
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-2 rounded-full bg-[#18181b]/95 backdrop-blur-md border border-white/15 shadow-2xl animate-in fade-in slide-in-from-bottom-2 duration-150">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSelectingShare(false);
+                  setSelectedShareIndices([]);
+                }}
+                className="px-3 py-1.5 rounded-full text-xs font-medium text-white/70 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={selectedSharePayload.lines.length === 0}
+                onClick={() => setShowShareModal(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#42b4ec] hover:bg-[#59c0f2] disabled:opacity-40 text-[#090b0e] text-xs font-semibold transition-colors active:scale-95 cursor-pointer whitespace-nowrap"
+              >
+                <Share2 size={12} />
+                <span>Buat Kartu ({selectedSharePayload.lines.length}/4)</span>
+              </button>
+            </div>
+          ) : lyrics.synced && isUserScrolling && currentLineIndex >= 0 && (
             <button
               type="button"
               onClick={() => {
@@ -450,28 +599,45 @@ export function LyricsPanel({ onClose, embedded = false, headerLeft }: LyricsPan
           className="w-full shrink-0 bg-gradient-to-t from-[#0c0c0d]/95 via-[#0c0c0d]/78 to-transparent px-5 pt-3 pb-3 transition-all z-20"
           style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}
         >
-          <div className="flex items-center justify-between mb-1.5 px-0.5">
+          <div className="flex items-center justify-between gap-2 mb-1.5 px-0.5">
             {lyrics ? (
-              <button
-                type="button"
-                onClick={handleToggleTranslate}
-                disabled={isTranslating}
-                style={{ WebkitTapHighlightColor: "transparent" }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer select-none ${
-                  showTranslate
-                    ? "bg-[#f3c978] text-[#111113]"
-                    : "bg-white/[0.08] text-white/85 border border-white/12 hover:bg-white/[0.14]"
-                }`}
-                title={showTranslate ? "Matikan terjemahan" : "Terjemahkan ke Bahasa Indonesia"}
-                aria-label="Terjemahkan lirik ke bahasa Indonesia"
-              >
-                {isTranslating ? (
-                  <Loader2 size={13} className="animate-spin shrink-0" />
-                ) : (
-                  <Languages size={14} strokeWidth={2.2} className="shrink-0" />
-                )}
-                <span>{showTranslate ? "Terjemahan" : "Terjemahkan"}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleToggleTranslate}
+                  disabled={isTranslating}
+                  style={{ WebkitTapHighlightColor: "transparent" }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer select-none ${
+                    showTranslate
+                      ? "bg-[#f3c978] text-[#111113]"
+                      : "bg-white/[0.08] text-white/85 border border-white/12 hover:bg-white/[0.14]"
+                  }`}
+                  title={showTranslate ? "Matikan terjemahan" : "Terjemahkan ke Bahasa Indonesia"}
+                  aria-label="Terjemahkan lirik ke bahasa Indonesia"
+                >
+                  {isTranslating ? (
+                    <Loader2 size={13} className="animate-spin shrink-0" />
+                  ) : (
+                    <Languages size={14} strokeWidth={2.2} className="shrink-0" />
+                  )}
+                  <span>{showTranslate ? "Terjemahan" : "Terjemahkan"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleStartShareSelect}
+                  style={{ WebkitTapHighlightColor: "transparent" }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer select-none ${
+                    isSelectingShare
+                      ? "bg-[#42b4ec] text-[#090b0e]"
+                      : "bg-white/[0.08] text-white/85 border border-white/12 hover:bg-white/[0.14]"
+                  }`}
+                  aria-label="Bagikan kartu lirik"
+                >
+                  <Share2 size={13} strokeWidth={2.2} className="shrink-0" />
+                  <span>{isSelectingShare ? "Pilih" : "Kartu"}</span>
+                </button>
+              </div>
             ) : (
               <div />
             )}
@@ -544,6 +710,19 @@ export function LyricsPanel({ onClose, embedded = false, headerLeft }: LyricsPan
             </button>
           </div>
         </div>
+      )}
+      {currentTrack && (
+        <LyricShareModal
+          open={showShareModal}
+          onClose={() => {
+            setShowShareModal(false);
+            setIsSelectingShare(false);
+          }}
+          track={currentTrack}
+          lines={selectedSharePayload.lines}
+          translations={selectedSharePayload.translations}
+          initialIncludeTranslation={showTranslate}
+        />
       )}
     </div>
   );
